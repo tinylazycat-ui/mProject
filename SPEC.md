@@ -1,16 +1,18 @@
-# SPEC: v0.1 (Repo, Security & Agent Setup)
+# SPEC
+
+**Current version: v0.2** (see the end of this file). The v0.1 sections stay as the baseline; where they conflict, v0.2 wins.
 
 The current build contract. Scope and milestones are in `ROADMAP.md`; agent and security rules are in `AGENTS.md`.
 
-## Goal
+## v0.1 Goal
 Bootstrap only: project docs plus an empty Godot 4.8 project that opens cleanly. No gameplay.
 
-## In Scope
+## v0.1 In Scope
 - `AGENTS.md`, `SPEC.md`, `ROADMAP.md`
 - A Godot 4.8 project in `godot-mproject/` using GDScript and the Compatibility renderer, with no third-party plugins
 - Placeholder folders for the layout below
 
-## Out of Scope
+## v0.1 Out of Scope
 - Scenes, scripts, movement, camera, combat, UI, or game data
 - Save/load code
 - Any networking
@@ -40,7 +42,24 @@ All folders are empty placeholders in v0.1.
 - Store them separately, so joining another world never overwrites either player's world.
 - Player save files go in `user://`, not `saves/`: `res://` is read-only in exported builds.
 
-## Done When
+## v0.1 Done When
 - [ ] `godot-mproject/` opens in Godot 4.8 without errors and shows the Compatibility renderer
 - [ ] All six reserved folders exist
 - [ ] `git status` shows only the expected files
+
+## v0.2: HTML5 3D Sandbox Feel Test
+One test map (`scenes/test_feel.tscn`, the main scene) for judging movement, camera, and scale. No combat, items, saves, map switching, or networking.
+
+**Controls:** WASD/arrows move relative to the camera. Q/E rotate 45°. Right-drag orbits (when Drag orbit is on). Wheel zooms.
+**Default camera:** Isometric-ish (45° yaw, 35° pitch), perspective, Drag orbit on.
+**Snap (C):** nearest 45° yaw and the current view's pitch; keeps zoom.
+**Reset (R):** the current view's yaw and pitch, default distance, re-centered on the player. HUD toggles stay as set.
+**Experimental (HUD toggle):** Orthogonal (with a motion-comfort note) and Top-Down. Turning Experimental off also turns both off.
+**Tuning:** `min_distance`, `max_distance`, `near_clip`, and `far_draw_distance` are set on the `CameraRig` node (8, 30, 0.3, and 120 m). Orthogonal backs the camera up automatically so nearby ground and buildings aren't sliced.
+
+### Verification
+- [ ] Opens and runs in Godot 4.8 with no errors, using the Compatibility renderer
+- [ ] Movement follows the camera at every angle, including Top-Down; walls and props block the player
+- [ ] Every HUD option works, plus C, R, Q, and E
+- [ ] Web export (add a Web preset in Project > Export) runs in a browser: no console errors, and right-drag, wheel, and keys all work
+- [ ] Preferred projection, angle, distance, and move speed chosen for v0.3

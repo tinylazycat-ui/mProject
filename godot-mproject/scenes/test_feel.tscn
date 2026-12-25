@@ -1,0 +1,240 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/player_test.gd" id="1_player"]
+[ext_resource type="Script" path="res://scripts/camera_rig.gd" id="2_camera"]
+
+[sub_resource type="Environment" id="Environment_test"]
+background_mode = 1
+background_color = Color(0.53, 0.63, 0.72, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.8, 0.9, 1)
+ambient_light_energy = 0.5
+
+[sub_resource type="Shader" id="Shader_grid"]
+code = "shader_type spatial;
+
+// 1 m grid with a stronger line every 5 m.
+varying vec2 ground;
+
+float grid(vec2 p) {
+	vec2 distance_to_line = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+	return 1.0 - min(min(distance_to_line.x, distance_to_line.y), 1.0);
+}
+
+void vertex() {
+	ground = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+}
+
+void fragment() {
+	vec3 color = mix(vec3(0.3, 0.4, 0.32), vec3(0.22, 0.3, 0.24), grid(ground));
+	ALBEDO = mix(color, vec3(0.7, 0.75, 0.7), grid(ground / 5.0));
+	ROUGHNESS = 1.0;
+}
+"
+
+[sub_resource type="ShaderMaterial" id="Material_grid"]
+shader = SubResource("Shader_grid")
+
+[sub_resource type="StandardMaterial3D" id="Material_wall"]
+albedo_color = Color(0.4, 0.42, 0.47, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_red"]
+albedo_color = Color(0.75, 0.3, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_yellow"]
+albedo_color = Color(0.85, 0.7, 0.3, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_blue"]
+albedo_color = Color(0.25, 0.5, 0.85, 1)
+
+[sub_resource type="CapsuleShape3D" id="Shape_player"]
+radius = 0.4
+height = 1.8
+
+[sub_resource type="CapsuleMesh" id="Mesh_player"]
+material = SubResource("Material_blue")
+radius = 0.4
+height = 1.8
+
+[sub_resource type="BoxMesh" id="Mesh_nose"]
+material = SubResource("Material_yellow")
+size = Vector3(0.25, 0.25, 0.4)
+
+[node name="TestFeel" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_test")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 10, 0)
+shadow_enabled = true
+
+[node name="Map" type="Node3D" parent="."]
+
+[node name="Ground" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+use_collision = true
+size = Vector3(40, 1, 40)
+material = SubResource("Material_grid")
+
+[node name="WallNorth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, -20.25)
+use_collision = true
+size = Vector3(41, 1, 0.5)
+material = SubResource("Material_red")
+
+[node name="WallSouth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 20.25)
+use_collision = true
+size = Vector3(41, 1, 0.5)
+material = SubResource("Material_wall")
+
+[node name="WallWest" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -20.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 40)
+material = SubResource("Material_wall")
+
+[node name="WallEast" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 40)
+material = SubResource("Material_wall")
+
+[node name="House" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 1.25, -6)
+use_collision = true
+size = Vector3(5, 2.5, 4)
+material = SubResource("Material_wall")
+
+[node name="Crate" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0.5, -3)
+use_collision = true
+size = Vector3(1, 1, 1)
+material = SubResource("Material_yellow")
+
+[node name="Table" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0.4, 4)
+use_collision = true
+size = Vector3(2, 0.8, 1)
+material = SubResource("Material_yellow")
+
+[node name="Pillar" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 1.25, 6)
+use_collision = true
+radius = 0.5
+height = 2.5
+sides = 16
+material = SubResource("Material_red")
+
+[node name="Player" type="CharacterBody3D" parent="." node_paths=PackedStringArray("camera_rig")]
+script = ExtResource("1_player")
+camera_rig = NodePath("../CameraRig")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("Shape_player")
+
+[node name="Visual" type="Node3D" parent="Player"]
+
+[node name="Body" type="MeshInstance3D" parent="Player/Visual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("Mesh_player")
+
+[node name="Nose" type="MeshInstance3D" parent="Player/Visual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, -0.45)
+mesh = SubResource("Mesh_nose")
+
+[node name="CameraRig" type="Node3D" parent="." node_paths=PackedStringArray("target")]
+physics_interpolation_mode = 2
+script = ExtResource("2_camera")
+target = NodePath("../Player")
+
+[node name="Camera3D" type="Camera3D" parent="CameraRig"]
+current = true
+fov = 45.0
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Panel" type="PanelContainer" parent="HUD"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -192.0
+offset_top = 12.0
+offset_right = -12.0
+grow_horizontal = 0
+
+[node name="Margin" type="MarginContainer" parent="HUD/Panel"]
+layout_mode = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="Options" type="VBoxContainer" parent="HUD/Panel/Margin"]
+layout_mode = 2
+
+[node name="DragOrbit" type="CheckButton" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+focus_mode = 0
+button_pressed = true
+text = "Drag orbit"
+
+[node name="Actions" type="HBoxContainer" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+
+[node name="Snap" type="Button" parent="HUD/Panel/Margin/Options/Actions"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Snap (C)"
+
+[node name="Reset" type="Button" parent="HUD/Panel/Margin/Options/Actions"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Reset (R)"
+
+[node name="Help" type="Label" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "WASD / arrows: move
+Q / E: rotate 45°
+Right-drag: orbit
+Wheel: zoom"
+
+[node name="Experimental" type="CheckButton" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+focus_mode = 0
+text = "Experimental"
+
+[node name="ExperimentalOptions" type="VBoxContainer" parent="HUD/Panel/Margin/Options"]
+visible = false
+layout_mode = 2
+
+[node name="Orthogonal" type="CheckButton" parent="HUD/Panel/Margin/Options/ExperimentalOptions"]
+layout_mode = 2
+focus_mode = 0
+text = "Orthogonal"
+
+[node name="Disclaimer" type="Label" parent="HUD/Panel/Margin/Options/ExperimentalOptions"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.85, 0.5, 1)
+theme_override_font_sizes/font_size = 12
+text = "Orthogonal may cause motion discomfort."
+autowrap_mode = 3
+
+[node name="TopDown" type="CheckButton" parent="HUD/Panel/Margin/Options/ExperimentalOptions"]
+layout_mode = 2
+focus_mode = 0
+text = "Top-Down"
+
+[connection signal="toggled" from="HUD/Panel/Margin/Options/DragOrbit" to="CameraRig" method="set_orbit_enabled"]
+[connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Snap" to="CameraRig" method="quick_snap"]
+[connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Reset" to="CameraRig" method="reset_view"]
+[connection signal="toggled" from="HUD/Panel/Margin/Options/Experimental" to="HUD/Panel/Margin/Options/ExperimentalOptions" method="set_visible"]
+[connection signal="hidden" from="HUD/Panel/Margin/Options/ExperimentalOptions" to="HUD/Panel/Margin/Options/ExperimentalOptions/Orthogonal" method="set_pressed" binds= [false]]
+[connection signal="hidden" from="HUD/Panel/Margin/Options/ExperimentalOptions" to="HUD/Panel/Margin/Options/ExperimentalOptions/TopDown" method="set_pressed" binds= [false]]
+[connection signal="toggled" from="HUD/Panel/Margin/Options/ExperimentalOptions/Orthogonal" to="CameraRig" method="set_orthogonal"]
+[connection signal="toggled" from="HUD/Panel/Margin/Options/ExperimentalOptions/TopDown" to="CameraRig" method="set_top_down"]
