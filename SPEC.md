@@ -1,6 +1,6 @@
 # SPEC
 
-**Current version: v0.4** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
+**Current version: v0.4.x** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
 
 The current build contract. Scope and milestones are in `ROADMAP.md`; agent and security rules are in `AGENTS.md`.
 
@@ -103,3 +103,28 @@ The 3-step opening as placeholders: floor pickups, two stations, two harvest nod
 - [ ] Each action shows a HUD message and prints to the console
 - [ ] `test_feel.tscn` still runs
 - [ ] The opening and restart both work in a Web export
+
+## v0.4.x Polish: Inventory, Attack, Night Mobs
+Replaces the v0.4 notes above where they differ.
+
+- **Inventory (Tab):** read-only list of materials, food, gear, and furniture. The game keeps running while it's open.
+- **Attack (left-click):** a short swing toward the cursor. Orbit is middle-drag in Home and Wild; `test_feel.tscn` keeps right-drag.
+- **Wild:** always night while visiting, with 2 slimes and 2 rats at random spawn points. They chase when close, wind up, then strike. During Step 3, surviving 15 seconds brings morning; mobs stay.
+- **One hit kills,** both ways. A knocked-out player wakes up at Home and keeps everything. Stats and HP come later.
+- **Drops:** slime → egg, rat → rat hide, as normal floor pickups.
+- **Authority:** `SaveManager` is the only place that changes inventory and story; `Combat` is the only place that spawns mobs, decides hits, and creates drops. Both act only on the server. Players and UI only send requests or read.
+- **Reset progress:** a button at the bottom of the controls panel, with a confirmation. `SaveManager.reset_progress()` removes the current map, replaces both saves with new ones, clears combat state (`progress_reset` signal), then loads Home at its spawn point.
+- **HUD:** the controls and inventory panels are opaque, so map labels like "Wild" don't show through them. The inventory is kept narrow so it clears the "Wild" label in Home's starting view.
+- **Still single-player only:** one inventory, and knockouts reload the map. Both need per-player handling in v0.5.
+
+### Checklist
+- [ ] Tab shows and hides the inventory, and it updates live after pickups, crafting, and eating
+- [ ] Left-click attacks toward the cursor, never through the HUD; middle-drag orbits
+- [ ] Entering Wild turns it dark and spawns 4 mobs, never next to the player
+- [ ] Mobs chase, give up when outrun, and can be dodged during the wind-up
+- [ ] Mobs and players go down in one hit; the player wakes up at Home with items intact
+- [ ] Each kill gives exactly one drop, and it shows in the inventory after pickup
+- [ ] Steps 1–3 can still be completed
+- [ ] Reset progress needs a confirmation, always ends at Home's spawn point as a new game (from Home, Wild, a night check, or a knockout), and stays reset after a restart
+- [ ] Map labels never show through the inventory or controls panels
+- [ ] Left-click, middle-drag, and Tab work in a Web export without triggering browser actions

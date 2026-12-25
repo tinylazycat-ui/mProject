@@ -19,7 +19,5 @@ func _ready() -> void:
 func _on_body_entered(body: Node3D) -> void:
 	if not body.is_in_group("player"):
 		return
-	SaveManager.add_item(item, 1)
-	if item != "egg": # Eggs are optional, so no objective tracks them.
-		SaveManager.set_story_flag("gathered_" + item)
+	SaveManager.collect_item(item, 1)
 	queue_free()

@@ -4,6 +4,9 @@
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="2_camera"]
 [ext_resource type="Script" path="res://scripts/story_hud.gd" id="3_story"]
 [ext_resource type="Script" path="res://scripts/message_log.gd" id="4_log"]
+[ext_resource type="Script" path="res://scripts/player_attack.gd" id="5_attack"]
+[ext_resource type="Script" path="res://scripts/inventory_hud.gd" id="6_inventory"]
+[ext_resource type="Script" path="res://scripts/reset_progress_hud.gd" id="7_reset"]
 
 [sub_resource type="StandardMaterial3D" id="Material_yellow"]
 albedo_color = Color(0.85, 0.7, 0.3, 1)
@@ -23,6 +26,17 @@ height = 1.8
 [sub_resource type="BoxMesh" id="Mesh_nose"]
 material = SubResource("Material_yellow")
 size = Vector3(0.25, 0.25, 0.4)
+
+[sub_resource type="BoxMesh" id="Mesh_blade"]
+material = SubResource("Material_yellow")
+size = Vector3(0.1, 0.1, 1.5)
+
+[sub_resource type="StyleBoxFlat" id="Style_panel"]
+bg_color = Color(0.13, 0.14, 0.16, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
 
 [node name="PlayRig" type="Node3D"]
 
@@ -44,10 +58,21 @@ mesh = SubResource("Mesh_player")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, -0.45)
 mesh = SubResource("Mesh_nose")
 
+[node name="Swing" type="Node3D" parent="Player/Visual"]
+visible = false
+
+[node name="Blade" type="MeshInstance3D" parent="Player/Visual/Swing"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, -1.25)
+mesh = SubResource("Mesh_blade")
+
+[node name="Attack" type="Node" parent="Player"]
+script = ExtResource("5_attack")
+
 [node name="CameraRig" type="Node3D" parent="." node_paths=PackedStringArray("target")]
 physics_interpolation_mode = 2
 script = ExtResource("2_camera")
 target = NodePath("../Player")
+orbit_button = 3
 
 [node name="Camera3D" type="Camera3D" parent="CameraRig"]
 current = true
@@ -63,6 +88,7 @@ offset_left = -192.0
 offset_top = 12.0
 offset_right = -12.0
 grow_horizontal = 0
+theme_override_styles/panel = SubResource("Style_panel")
 
 [node name="Margin" type="MarginContainer" parent="HUD/Panel"]
 layout_mode = 2
@@ -99,9 +125,11 @@ text = "Reset (R)"
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "WASD / arrows: move
+Left-click: attack
 F: use
+Tab: inventory
 Q / E: rotate 45°
-Right-drag: orbit
+Middle-drag: orbit
 Wheel: zoom"
 
 [node name="Experimental" type="CheckButton" parent="HUD/Panel/Margin/Options"]
@@ -129,6 +157,43 @@ autowrap_mode = 3
 layout_mode = 2
 focus_mode = 0
 text = "Top-Down"
+
+[node name="ResetProgress" type="VBoxContainer" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+script = ExtResource("7_reset")
+
+[node name="Open" type="Button" parent="HUD/Panel/Margin/Options/ResetProgress"]
+layout_mode = 2
+focus_mode = 0
+theme_override_font_sizes/font_size = 12
+toggle_mode = true
+text = "Reset progress..."
+
+[node name="Confirm" type="VBoxContainer" parent="HUD/Panel/Margin/Options/ResetProgress"]
+visible = false
+layout_mode = 2
+
+[node name="Warning" type="Label" parent="HUD/Panel/Margin/Options/ResetProgress/Confirm"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.6, 0.5, 1)
+theme_override_font_sizes/font_size = 12
+text = "Erase all items and story progress? This can't be undone."
+autowrap_mode = 3
+
+[node name="Choices" type="HBoxContainer" parent="HUD/Panel/Margin/Options/ResetProgress/Confirm"]
+layout_mode = 2
+
+[node name="Cancel" type="Button" parent="HUD/Panel/Margin/Options/ResetProgress/Confirm/Choices"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Cancel"
+
+[node name="Erase" type="Button" parent="HUD/Panel/Margin/Options/ResetProgress/Confirm/Choices"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Erase"
 
 [node name="StoryPanel" type="PanelContainer" parent="HUD"]
 offset_left = 12.0
@@ -179,6 +244,32 @@ autowrap_mode = 3
 [node name="HideTimer" type="Timer" parent="HUD/LogPanel"]
 wait_time = 6.0
 one_shot = true
+
+[node name="InventoryPanel" type="PanelContainer" parent="HUD"]
+visible = false
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -373.0
+offset_top = 12.0
+offset_right = -200.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Style_panel")
+script = ExtResource("6_inventory")
+
+[node name="Margin" type="MarginContainer" parent="HUD/InventoryPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="List" type="Label" parent="HUD/InventoryPanel/Margin"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_font_sizes/font_size = 12
 
 [connection signal="toggled" from="HUD/Panel/Margin/Options/DragOrbit" to="CameraRig" method="set_orbit_enabled"]
 [connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Snap" to="CameraRig" method="quick_snap"]

@@ -2,11 +2,15 @@ extends Node
 ## Autoload "SaveManager". Keeps two separate saves:
 ## - player: skills, gems, gear, inventory. Travels with the player into other worlds.
 ## - world: story and placed furniture. Belongs to whoever hosts the world.
-## Also the one place that changes them: items, crafting, and story progress.
+## Also the one place that changes them: items, crafting, and story progress. UI only reads.
+## The functions that change them do nothing unless this is the server (always, in single-player).
 ## Files are plain JSON, and everything read from disk is checked before use.
 
 signal notified(text: String)
 signal story_changed
+signal inventory_changed
+## For anything outside the maps that holds run state (autoloads): clear it here.
+signal progress_reset
 
 const Skills := preload("res://data/skills.gd")
 const SkillGems := preload("res://data/skill_gems.gd")
@@ -18,6 +22,7 @@ const Story := preload("res://data/story.gd")
 
 const PLAYER_PATH := "user://player.json"
 const WORLD_PATH := "user://world.json"
+const HOME_MAP := "res://scenes/home.tscn"
 const VERSION := 1
 const MAX_FILE_BYTES := 1024 * 1024
 const MAX_XP := 1_000_000_000
@@ -47,6 +52,28 @@ func save_all() -> bool:
 	return player_saved and world_saved
 
 
+## Erases the player and world saves and starts over at Home's spawn point, as a new game.
+## Can't be undone, so ask first.
+func reset_progress() -> void:
+	if multiplayer.is_server():
+		# Deferred: the old map can't be removed in the middle of its own button press.
+		_reset_now.call_deferred()
+
+
+## The old map goes first, so nothing on it can write to the new save or change maps.
+func _reset_now() -> void:
+	get_tree().unload_current_scene()
+	player = new_player()
+	world = new_world()
+	var saved := save_all()
+	progress_reset.emit()
+	# Announce it once Home is up, because the message log is part of the map.
+	var announce := notify.bind("Progress reset." if saved else "Progress reset, but it could not be saved.")
+	if not get_tree().scene_changed.is_connected(announce):
+		get_tree().scene_changed.connect(announce, CONNECT_ONE_SHOT)
+	get_tree().change_scene_to_file(HOME_MAP)
+
+
 ## Short feedback for the player: shown on the HUD and printed to the console.
 func notify(text: String) -> void:
 	print(text)
@@ -63,27 +90,44 @@ func item_count(id: String) -> int:
 ## Not saved until the next story flag, craft, or portal. Until then, quitting loses the
 ## item, but its pickup is back too.
 func add_item(id: String, count: int) -> void:
+	if not multiplayer.is_server():
+		return
 	notify("+%d %s" % [count, item_name(id)])
 	for stack: Dictionary in player.inventory:
 		if stack.id == id:
 			stack.count = mini(stack.count + count, MAX_STACK_COUNT)
+			inventory_changed.emit()
 			return
 	player.inventory.append({ "id": id, "count": mini(count, MAX_STACK_COUNT) })
+	inventory_changed.emit()
+
+
+## For anything picked up off the floor, drops included. Also completes a matching objective.
+func collect_item(id: String, count: int) -> void:
+	add_item(id, count)
+	var flag := "gathered_" + id
+	if _is_story_flag(flag):
+		set_story_flag(flag)
 
 
 ## Returns false, and removes nothing, if there aren't enough.
 func remove_item(id: String, count: int) -> bool:
+	if not multiplayer.is_server():
+		return false
 	for stack: Dictionary in player.inventory:
 		if stack.id == id and stack.count >= count:
 			stack.count -= count
 			if stack.count == 0:
 				player.inventory.erase(stack)
+			inventory_changed.emit()
 			return true
 	return false
 
 
 ## Returns false, and uses nothing, if ingredients are missing.
 func craft(id: String) -> bool:
+	if not multiplayer.is_server():
+		return false
 	var recipe: Dictionary = Recipes.ALL[id]
 	for ingredient: String in recipe.ingredients:
 		if item_count(ingredient) < recipe.ingredients[ingredient]:
@@ -97,8 +141,10 @@ func craft(id: String) -> bool:
 
 
 ## Records an objective, moves the story on if its step is done, and saves.
-## Returns false if it was already set.
+## Returns false if it was already set or isn't a real objective.
 func set_story_flag(flag: String) -> bool:
+	if not multiplayer.is_server() or not _is_story_flag(flag):
+		return false
 	var story: Dictionary = world.story
 	if flag in story.flags:
 		return false
@@ -112,6 +158,13 @@ func set_story_flag(flag: String) -> bool:
 	save_all()
 	story_changed.emit()
 	return true
+
+
+static func _is_story_flag(flag: String) -> bool:
+	for step: Dictionary in Story.STEPS.values():
+		if step.flags.has(flag):
+			return true
+	return false
 
 
 static func _step_done(story: Dictionary) -> bool:

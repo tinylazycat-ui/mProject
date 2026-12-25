@@ -29,6 +29,7 @@ const ORTHOGONAL_HEADROOM := 10.0
 @export var turn_smoothing := 12.0
 @export var follow_smoothing := 10.0
 @export var orbit_enabled := true
+@export var orbit_button := MOUSE_BUTTON_RIGHT
 
 var _preset := Preset.ISOMETRIC
 var _dragging := false
@@ -73,7 +74,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		reset_view()
 	elif event is InputEventMouseButton and event.pressed:
 		match event.button_index:
-			MOUSE_BUTTON_RIGHT:
+			orbit_button:
 				_dragging = orbit_enabled
 			MOUSE_BUTTON_WHEEL_UP:
 				_zoom(-zoom_step)
@@ -88,11 +89,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		# Also catches a release that happened outside the window.
-		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+		if event.button_mask & (1 << (orbit_button - 1)):
 			_orbit(event.relative)
 		else:
 			_dragging = false
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and not event.pressed:
+	elif event is InputEventMouseButton and event.button_index == orbit_button and not event.pressed:
 		_dragging = false
 
 

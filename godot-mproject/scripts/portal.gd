@@ -16,4 +16,9 @@ func _on_body_entered(body: Node3D) -> void:
 		return
 	SaveManager.save_all()
 	# Deferred: a map can't be removed in the middle of a physics callback.
-	get_tree().change_scene_to_file.call_deferred(target_map)
+	_travel.call_deferred()
+
+
+# A method of the portal, so the trip is dropped if the map is removed first (progress reset).
+func _travel() -> void:
+	get_tree().change_scene_to_file(target_map)

@@ -9,14 +9,15 @@ const DEFAULTS := {
 	"name": "Unknown",
 	"danger_level": 2,
 	"pickups": [], # Item IDs that can lie on the floor.
-	"night_check": false, # Story Step 3 happens here.
+	"night": false, # Always night while visiting, and Story Step 3 happens here.
+	"mobs": {}, # Mob ID -> how many spawn when the map loads.
 	"resets": false,
 	"reset_minutes": 0,
 }
 
 const ALL := {
 	"home": { "name": "Home", "danger_level": 1, "pickups": ["stone", "wood", "fiber", "egg"] },
-	"wild": { "name": "Wild", "danger_level": 2, "night_check": true, "resets": true, "reset_minutes": 60 },
+	"wild": { "name": "Wild", "danger_level": 2, "night": true, "mobs": { "slime": 2, "rat": 2 }, "resets": true, "reset_minutes": 60 },
 }
 
 
