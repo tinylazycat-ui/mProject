@@ -1,0 +1,140 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/prefabs/play_rig.tscn" id="1_rig"]
+[ext_resource type="PackedScene" path="res://scenes/prefabs/portal.tscn" id="2_portal"]
+[ext_resource type="Shader" path="res://assets/ground_grid.gdshader" id="3_grid"]
+
+[sub_resource type="Environment" id="Environment_map"]
+background_mode = 1
+background_color = Color(0.4, 0.47, 0.52, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.8, 0.9, 1)
+ambient_light_energy = 0.5
+
+[sub_resource type="ShaderMaterial" id="Material_ground"]
+shader = ExtResource("3_grid")
+shader_parameter/ground_color = Color(0.2, 0.27, 0.14, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_wall"]
+albedo_color = Color(0.3, 0.33, 0.3, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_rock"]
+albedo_color = Color(0.45, 0.45, 0.47, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_tree"]
+albedo_color = Color(0.35, 0.25, 0.17, 1)
+
+[node name="Wild" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_map")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 10, 0)
+shadow_enabled = true
+
+[node name="Map" type="Node3D" parent="."]
+
+[node name="Ground" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+use_collision = true
+size = Vector3(50, 1, 50)
+material = SubResource("Material_ground")
+
+[node name="WallNorth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, -25.25)
+use_collision = true
+size = Vector3(51, 1, 0.5)
+material = SubResource("Material_wall")
+
+[node name="WallSouth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 25.25)
+use_collision = true
+size = Vector3(51, 1, 0.5)
+material = SubResource("Material_wall")
+
+[node name="WallWest" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -25.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 50)
+material = SubResource("Material_wall")
+
+[node name="WallEast" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 25.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 50)
+material = SubResource("Material_wall")
+
+[node name="Rock1" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 0.75, 4)
+use_collision = true
+size = Vector3(2.5, 1.5, 2)
+material = SubResource("Material_rock")
+
+[node name="Rock2" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 0.5, -3)
+use_collision = true
+size = Vector3(2, 1, 2.5)
+material = SubResource("Material_rock")
+
+[node name="Rock3" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 1, -14)
+use_collision = true
+size = Vector3(4, 2, 3)
+material = SubResource("Material_rock")
+
+[node name="Tree1" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 1.5, -6)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Tree2" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 1.5, 6)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Tree3" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 1.5, -15)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Tree4" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17, 1.5, 8)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Tree5" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18, 1.5, 12)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Tree6" type="CSGCylinder3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 1.5, -20)
+use_collision = true
+radius = 0.4
+height = 3
+sides = 12
+material = SubResource("Material_tree")
+
+[node name="Portal" parent="." instance=ExtResource("2_portal")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 22)
+target_map = "res://scenes/home.tscn"
+label = "Home"
+
+[node name="PlayRig" parent="." instance=ExtResource("1_rig")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 17)

@@ -1,0 +1,77 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/prefabs/play_rig.tscn" id="1_rig"]
+[ext_resource type="PackedScene" path="res://scenes/prefabs/portal.tscn" id="2_portal"]
+[ext_resource type="Shader" path="res://assets/ground_grid.gdshader" id="3_grid"]
+
+[sub_resource type="Environment" id="Environment_map"]
+background_mode = 1
+background_color = Color(0.53, 0.63, 0.72, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.8, 0.9, 1)
+ambient_light_energy = 0.5
+
+[sub_resource type="ShaderMaterial" id="Material_ground"]
+shader = ExtResource("3_grid")
+shader_parameter/ground_color = Color(0.3, 0.4, 0.32, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_wall"]
+albedo_color = Color(0.55, 0.42, 0.3, 1)
+
+[sub_resource type="StandardMaterial3D" id="Material_house"]
+albedo_color = Color(0.7, 0.6, 0.5, 1)
+
+[node name="Home" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_map")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 10, 0)
+shadow_enabled = true
+
+[node name="Map" type="Node3D" parent="."]
+
+[node name="Ground" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+use_collision = true
+size = Vector3(24, 1, 24)
+material = SubResource("Material_ground")
+
+[node name="WallNorth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, -12.25)
+use_collision = true
+size = Vector3(25, 1, 0.5)
+material = SubResource("Material_wall")
+
+[node name="WallSouth" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 12.25)
+use_collision = true
+size = Vector3(25, 1, 0.5)
+material = SubResource("Material_wall")
+
+[node name="WallWest" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 24)
+material = SubResource("Material_wall")
+
+[node name="WallEast" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12.25, 0.5, 0)
+use_collision = true
+size = Vector3(0.5, 1, 24)
+material = SubResource("Material_wall")
+
+[node name="House" type="CSGBox3D" parent="Map"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 1.25, 3)
+use_collision = true
+size = Vector3(5, 2.5, 4)
+material = SubResource("Material_house")
+
+[node name="Portal" parent="." instance=ExtResource("2_portal")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -10)
+target_map = "res://scenes/wild.tscn"
+label = "Wild"
+
+[node name="PlayRig" parent="." instance=ExtResource("1_rig")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -5)

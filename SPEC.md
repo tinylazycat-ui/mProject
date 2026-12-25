@@ -1,6 +1,6 @@
 # SPEC
 
-**Current version: v0.2** (see the end of this file). The v0.1 sections stay as the baseline; where they conflict, v0.2 wins.
+**Current version: v0.3** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
 
 The current build contract. Scope and milestones are in `ROADMAP.md`; agent and security rules are in `AGENTS.md`.
 
@@ -63,3 +63,21 @@ One test map (`scenes/test_feel.tscn`, the main scene) for judging movement, cam
 - [ ] Every HUD option works, plus C, R, Q, and E
 - [ ] Web export (add a Web preset in Project > Export) runs in a browser: no console errors, and right-drag, wheel, and keys all work
 - [ ] Preferred projection, angle, distance, and move speed chosen for v0.3
+
+## v0.3: Home & Wild + Data/Save Boundaries
+First slice of the v0.3 milestone: two maps, travel between them, starter data, and separate saves. `scenes/home.tscn` is now the main scene; run `test_feel.tscn` on its own with F6.
+
+- **Shared setup:** `scenes/prefabs/play_rig.tscn` holds the player, camera, and HUD for both maps.
+- **Travel:** walking into a portal saves, then loads the other map. You arrive where that map places its `PlayRig`.
+- **Data:** definitions in `data/` are keyed by ID. Saves store only IDs and amounts.
+- **Saves:** `user://player.json` (skills, gems, equipped gear, inventory) and `user://world.json` (story, placed furniture). Damaged files are kept as `.bad`.
+- **Story:** the world save starts on Step 1. Nothing completes it yet.
+
+**Not built yet (later v0.3 tasks):** combat and pause, using gems, gaining XP, inventory UI, furniture placement, story steps 1–3.
+
+### Checklist
+- [ ] Game starts in Home; movement, camera, and HUD feel the same as v0.2
+- [ ] Portals work both ways, repeatedly, with no errors
+- [ ] After using a portal, both save files exist, and player and world data are in the right one
+- [ ] `test_feel.tscn` still runs
+- [ ] Portals and saves also work in a Web export, including after a page reload

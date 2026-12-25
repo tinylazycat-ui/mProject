@@ -11,8 +11,12 @@ config_version=5
 [application]
 
 config/name="mProject"
-run/main_scene="res://scenes/test_feel.tscn"
+run/main_scene="res://scenes/home.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
+
+[autoload]
+
+SaveManager="*res://saves/save_manager.gd"
 
 [input]
 
