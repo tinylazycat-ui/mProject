@@ -10,10 +10,16 @@ extends CharacterBody3D
 
 
 func _physics_process(delta: float) -> void:
+	move(read_direction(), delta)
+
+
+func read_direction() -> Vector3:
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	# Only the rig's yaw matters, so "up" stays screen-up at any pitch, including top-down.
-	var direction := Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, camera_rig.rotation.y)
+	return Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, camera_rig.rotation.y)
 
+
+func move(direction: Vector3, delta: float) -> void:
 	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
 	horizontal = horizontal.move_toward(direction * speed, acceleration * delta)
 	velocity.x = horizontal.x

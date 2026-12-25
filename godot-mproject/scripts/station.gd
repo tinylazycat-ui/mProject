@@ -7,13 +7,13 @@ const Gear := preload("res://data/gear.gd")
 @export var recipes: Array[String] = []
 
 
-func interact() -> void:
+func interact(peer_id: int) -> void:
 	var missing := ""
 	for id in recipes:
-		if Gear.ALL.has(id) and SaveManager.item_count(id) > 0:
+		if Gear.ALL.has(id) and SaveManager.has_item(id, peer_id):
 			continue
-		if SaveManager.craft(id):
+		if SaveManager.craft(id, peer_id):
 			return
 		if missing.is_empty():
 			missing = SaveManager.recipe_text(id)
-	SaveManager.notify(missing if missing else "Nothing left to make here.")
+	SaveManager.notify(missing if missing else "Nothing left to make here.", peer_id)

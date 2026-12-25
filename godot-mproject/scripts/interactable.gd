@@ -1,5 +1,6 @@
 extends Area3D
-## Base for things used with the interact key while standing close. Override interact().
+## Base for things used with the interact key while standing close. Override interact(),
+## which only ever runs on the server, after Net has checked the player is in range.
 
 @export var prompt := ""
 @export var size := Vector3.ONE
@@ -24,14 +25,14 @@ func _ready() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _player_near and event.is_action_pressed("interact"):
 		get_viewport().set_input_as_handled()
-		interact()
+		Net.request_interact(self)
 
 
-func interact() -> void:
+func interact(_peer_id: int) -> void:
 	pass
 
 
 func _on_body_changed(body: Node3D, near: bool) -> void:
-	if body.is_in_group("player"):
+	if Net.is_local_player(body):
 		_player_near = near
 		$Prompt.visible = near

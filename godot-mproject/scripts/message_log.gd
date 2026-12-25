@@ -16,6 +16,8 @@ func _ready() -> void:
 
 
 func _on_notified(text: String) -> void:
+	if not is_inside_tree(): # The map is being swapped out.
+		return
 	_lines.append(text)
 	if _lines.size() > MAX_LINES:
 		_lines.pop_front()

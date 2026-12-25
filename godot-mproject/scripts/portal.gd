@@ -1,6 +1,8 @@
 extends Area3D
-## Saves, then moves the player to another map.
+## Saves, then moves the player who walked in to another map. Others stay where they are.
 ## Arrival point: wherever the target map places its PlayRig, so keep that clear of its portal.
+
+const Maps := preload("res://data/maps.gd")
 
 @export_file("*.tscn") var target_map: String
 @export var label := ""
@@ -12,13 +14,13 @@ func _ready() -> void:
 
 
 func _on_body_entered(body: Node3D) -> void:
-	if not body.is_in_group("player"):
+	if not multiplayer.is_server() or not body.is_in_group("player"):
 		return
 	SaveManager.save_all()
 	# Deferred: a map can't be removed in the middle of a physics callback.
-	_travel.call_deferred()
+	_travel.call_deferred(body.peer_id)
 
 
 # A method of the portal, so the trip is dropped if the map is removed first (progress reset).
-func _travel() -> void:
-	get_tree().change_scene_to_file(target_map)
+func _travel(peer_id: int) -> void:
+	Net.change_map(Maps.id_for_scene(target_map), peer_id)

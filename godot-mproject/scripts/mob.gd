@@ -53,10 +53,18 @@ func _physics_process(delta: float) -> void:
 		elif _recover == 0.0:
 			_windup = WINDUP_SECONDS
 
-	# Rear up during the wind-up, so the attack can be seen coming.
-	_body.scale.y = 1.6 if _windup > 0.0 else 1.0
+	show_windup(_windup > 0.0)
 	velocity.x = direction.x * _definition.speed
 	velocity.z = direction.z * _definition.speed
 	if not is_on_floor():
 		velocity += get_gravity() * delta
 	move_and_slide()
+
+
+func is_winding_up() -> bool:
+	return _windup > 0.0
+
+
+## Rears up during the wind-up, so the attack can be seen coming. Guests call this directly.
+func show_windup(active: bool) -> void:
+	_body.scale.y = 1.6 if active else 1.0

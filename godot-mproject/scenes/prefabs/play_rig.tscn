@@ -1,35 +1,13 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://scripts/player_test.gd" id="1_player"]
+[ext_resource type="PackedScene" path="res://scenes/prefabs/player.tscn" id="1_player"]
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="2_camera"]
 [ext_resource type="Script" path="res://scripts/story_hud.gd" id="3_story"]
 [ext_resource type="Script" path="res://scripts/message_log.gd" id="4_log"]
 [ext_resource type="Script" path="res://scripts/player_attack.gd" id="5_attack"]
 [ext_resource type="Script" path="res://scripts/inventory_hud.gd" id="6_inventory"]
 [ext_resource type="Script" path="res://scripts/reset_progress_hud.gd" id="7_reset"]
-
-[sub_resource type="StandardMaterial3D" id="Material_yellow"]
-albedo_color = Color(0.85, 0.7, 0.3, 1)
-
-[sub_resource type="StandardMaterial3D" id="Material_blue"]
-albedo_color = Color(0.25, 0.5, 0.85, 1)
-
-[sub_resource type="CapsuleShape3D" id="Shape_player"]
-radius = 0.4
-height = 1.8
-
-[sub_resource type="CapsuleMesh" id="Mesh_player"]
-material = SubResource("Material_blue")
-radius = 0.4
-height = 1.8
-
-[sub_resource type="BoxMesh" id="Mesh_nose"]
-material = SubResource("Material_yellow")
-size = Vector3(0.25, 0.25, 0.4)
-
-[sub_resource type="BoxMesh" id="Mesh_blade"]
-material = SubResource("Material_yellow")
-size = Vector3(0.1, 0.1, 1.5)
+[ext_resource type="Script" path="res://scripts/coop_hud.gd" id="8_coop"]
 
 [sub_resource type="StyleBoxFlat" id="Style_panel"]
 bg_color = Color(0.13, 0.14, 0.16, 1)
@@ -40,30 +18,8 @@ corner_radius_bottom_left = 3
 
 [node name="PlayRig" type="Node3D"]
 
-[node name="Player" type="CharacterBody3D" parent="." node_paths=PackedStringArray("camera_rig") groups=["player"]]
-script = ExtResource("1_player")
+[node name="Player" parent="." node_paths=PackedStringArray("camera_rig") instance=ExtResource("1_player")]
 camera_rig = NodePath("../CameraRig")
-
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
-shape = SubResource("Shape_player")
-
-[node name="Visual" type="Node3D" parent="Player"]
-
-[node name="Body" type="MeshInstance3D" parent="Player/Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
-mesh = SubResource("Mesh_player")
-
-[node name="Nose" type="MeshInstance3D" parent="Player/Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, -0.45)
-mesh = SubResource("Mesh_nose")
-
-[node name="Swing" type="Node3D" parent="Player/Visual"]
-visible = false
-
-[node name="Blade" type="MeshInstance3D" parent="Player/Visual/Swing"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, -1.25)
-mesh = SubResource("Mesh_blade")
 
 [node name="Attack" type="Node" parent="Player"]
 script = ExtResource("5_attack")
@@ -194,6 +150,37 @@ layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
 text = "Erase"
+
+[node name="Coop" type="VBoxContainer" parent="HUD/Panel/Margin/Options"]
+layout_mode = 2
+script = ExtResource("8_coop")
+
+[node name="Status" type="Label" parent="HUD/Panel/Margin/Options/Coop"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Co-op test (this PC only)"
+autowrap_mode = 3
+
+[node name="Start" type="HBoxContainer" parent="HUD/Panel/Margin/Options/Coop"]
+layout_mode = 2
+
+[node name="Host" type="Button" parent="HUD/Panel/Margin/Options/Coop/Start"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Host"
+
+[node name="Join" type="Button" parent="HUD/Panel/Margin/Options/Coop/Start"]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+text = "Join"
+
+[node name="Leave" type="Button" parent="HUD/Panel/Margin/Options/Coop"]
+visible = false
+layout_mode = 2
+focus_mode = 0
+text = "Leave"
 
 [node name="StoryPanel" type="PanelContainer" parent="HUD"]
 offset_left = 12.0

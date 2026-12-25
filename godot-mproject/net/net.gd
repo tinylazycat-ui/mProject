@@ -1,0 +1,751 @@
+extends Node
+## Autoload "Net". Runs the co-op session, and holds every RPC in the game, so all checks on
+## incoming messages are in this one file.
+##
+## Offline and hosting are the same to the rest of the game: multiplayer.is_server() is true
+## and changes apply directly. Guests only send requests (move, attack, interact, reset) and
+## show what the host sends back.
+##
+## Players travel separately. The host's own map is the current scene, as in single-player.
+## Any other map with guests on it runs unseen in a SubViewport with a 3D world of its own,
+## and is unloaded when the last of them leaves.
+##
+## Test options, after "--" on the command line: --host, --join, --port=28450, --profile=name
+
+signal session_changed
+
+enum State { OFFLINE, HOSTING, JOINING, JOINED }
+
+const Maps := preload("res://data/maps.gd")
+const Mobs := preload("res://data/mobs.gd")
+const Materials := preload("res://data/materials.gd")
+const Interactable := preload("res://scripts/interactable.gd")
+const PLAYER_SCENE := preload("res://scenes/prefabs/player.tscn")
+const PLAY_RIG_SCENE := preload("res://scenes/prefabs/play_rig.tscn")
+
+const HOST_ID := 1
+## Bump when RPCs change. Mismatched guests are turned away.
+const PROTOCOL := 2
+const LOCAL_ADDRESS := "127.0.0.1"
+const DEFAULT_PORT := 28450
+const MAX_CLIENTS := 3
+const JOIN_TIMEOUT := 5.0
+const HELLO_TIMEOUT_MS := 5000
+## Without fresh input for this long, a guest's character stops.
+const INPUT_TIMEOUT_MS := 300
+const MAX_MOVES_PER_SECOND := 120
+const MAX_ACTIONS_PER_SECOND := 15
+## Going this many times over a limit is flooding, and gets the guest disconnected.
+const FLOOD_FACTOR := 10
+const MAX_PATH_LENGTH := 64
+const SNAPSHOT_SECONDS := 1.0 / 30.0
+const GUEST_SMOOTHING := 20.0
+## Farther than this is a teleport (respawn), so don't glide there.
+const SNAP_DISTANCE := 3.0
+## On every screen, you are blue and everyone else is this.
+const OTHERS_COLOR := Color(0.9, 0.5, 0.2)
+
+var state := State.OFFLINE
+var port := DEFAULT_PORT
+var players := {} # Peer ID -> their character. The host has everyone; guests only who is on their map.
+
+var _peers := {} # Host only: peer ID -> connection record, see _on_peer_connected.
+var _map: Node3D = null # The map this machine's own player is on. Null while it loads.
+var _map_id := "home"
+var _maps := {} # Server only: map ID -> every loaded map, including the one above.
+var _map_serial := -1 # Guest only: which of the host's _load_map calls we are on.
+var _snapshot_timer := 0.0
+var _targets := {} # Guest only: node -> latest [position, yaw] from the host.
+
+
+func _ready() -> void:
+	# Guests can't message each other, and no message can carry an object.
+	multiplayer.server_relay = false
+	multiplayer.allow_object_decoding = false
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_drop_peer)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_end_session.bind("Could not join."), CONNECT_DEFERRED)
+	multiplayer.server_disconnected.connect(_end_session.bind("The host closed the session."), CONNECT_DEFERRED)
+	SaveManager.story_changed.connect(_send_world)
+	SaveManager.guest_changed.connect(_send_guest)
+	SaveManager.guest_notified.connect(_send_notice)
+	_read_command_line()
+
+
+func _exit_tree() -> void:
+	multiplayer.multiplayer_peer.close() # Tell the others right away instead of timing out.
+
+
+#region Session
+
+func is_supported() -> bool:
+	return not OS.has_feature("web")
+
+
+func is_online() -> bool:
+	return state == State.HOSTING or state == State.JOINED
+
+
+func guest_count() -> int:
+	return SaveManager.guests.size()
+
+
+func host(address := LOCAL_ADDRESS) -> bool:
+	if state != State.OFFLINE or not is_supported():
+		return false
+	var peer: MultiplayerPeer = _make_transport().create_host(address, port, MAX_CLIENTS)
+	if peer == null:
+		SaveManager.notify("Could not host on port %d. Is it already in use?" % port)
+		return false
+	multiplayer.multiplayer_peer = peer
+	_set_state(State.HOSTING)
+	SaveManager.notify("Hosting on %s:%d" % [address, port])
+	return true
+
+
+func join(address := LOCAL_ADDRESS) -> bool:
+	if state != State.OFFLINE or not is_supported():
+		return false
+	var peer: MultiplayerPeer = _make_transport().create_client(address, port)
+	if peer == null:
+		SaveManager.notify("Could not join.")
+		return false
+	multiplayer.multiplayer_peer = peer
+	_set_state(State.JOINING)
+	SaveManager.notify("Joining %s:%d..." % [address, port])
+	get_tree().create_timer(JOIN_TIMEOUT).timeout.connect(_on_join_timeout.bind(peer))
+	return true
+
+
+func leave() -> void:
+	_end_session("You left the session." if state == State.JOINED else "Stopped hosting." if state == State.HOSTING else "Cancelled.")
+
+
+func _make_transport() -> RefCounted:
+	# Loaded only when needed, because web builds may not have ENet at all.
+	return load("res://net/enet_transport.gd").new()
+
+
+func _read_command_line() -> void:
+	var arguments := OS.get_cmdline_user_args()
+	for argument in arguments:
+		if argument.begins_with("--port="):
+			var value := argument.trim_prefix("--port=")
+			if value.is_valid_int() and int(value) >= 1024 and int(value) <= 65535:
+				port = int(value)
+			else:
+				push_warning("Net: ignored bad port %s" % value.left(16))
+	if "--host" in arguments:
+		host()
+	elif "--join" in arguments:
+		join()
+
+
+func _set_state(new_state: State) -> void:
+	state = new_state
+	session_changed.emit()
+
+
+func _on_connected() -> void:
+	SaveManager.begin_guest_session()
+	_map_serial = -1 # Until the host says which map to load.
+	_maps.clear()
+	_set_state(State.JOINED)
+	_hello.rpc_id(HOST_ID, PROTOCOL)
+
+
+func _on_join_timeout(peer: MultiplayerPeer) -> void:
+	if state == State.JOINING and multiplayer.multiplayer_peer == peer:
+		_end_session("Could not join. Is the host running?")
+
+
+## Every way a session can end, for host and guest alike. Safe to call twice.
+func _end_session(message: String) -> void:
+	if state == State.OFFLINE:
+		return
+	var was_joined := state == State.JOINED
+	var was_hosting := state == State.HOSTING
+	if was_hosting:
+		for peer_id: int in _peers.keys():
+			_drop_peer(peer_id)
+		SaveManager.save_all()
+	multiplayer.multiplayer_peer.close()
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	_peers.clear()
+	_set_state(State.OFFLINE)
+	if was_joined:
+		# The current map belongs to the host's world, so go back to our own Home.
+		SaveManager.end_guest_session()
+		players.clear()
+		change_map("home")
+		get_tree().scene_changed.connect(SaveManager.notify.bind(message), CONNECT_ONE_SHOT)
+	else:
+		SaveManager.notify(message)
+
+#endregion
+#region Host: guests coming and going
+
+func _on_peer_connected(peer_id: int) -> void:
+	if multiplayer.is_server():
+		_peers[peer_id] = {
+			"welcomed": false, # Said hello with the right protocol.
+			"connected_ms": Time.get_ticks_msec(),
+			"map_id": "", # The map they are on, or are loading.
+			"map_serial": 0, # Goes up with each map they load, so late messages about old ones are ignored.
+			"map_loaded": false,
+			"direction": Vector3.ZERO,
+			"direction_ms": 0,
+			"rates": {}, # Message kind -> [second, count].
+		}
+
+
+func _drop_peer(peer_id: int) -> void:
+	if not _peers.has(peer_id):
+		return
+	var welcomed: bool = _peers[peer_id].welcomed
+	var map_id: String = _peers[peer_id].map_id
+	_peers.erase(peer_id)
+	_remove_avatar(peer_id)
+	_unload_if_empty(map_id)
+	SaveManager.remove_guest(peer_id)
+	if welcomed:
+		SaveManager.save_all()
+		SaveManager.notify_all("A player left.")
+		session_changed.emit()
+
+
+func _kick(peer_id: int, reason: String) -> void:
+	push_warning("Net: disconnecting peer %d: %s" % [peer_id, reason])
+	multiplayer.multiplayer_peer.disconnect_peer(peer_id)
+	_drop_peer(peer_id)
+
+
+## Puts a guest's character on the map, once both sides have it loaded.
+func _admit(peer_id: int) -> void:
+	var map: Node3D = _maps.get(_peers[peer_id].map_id)
+	if map == null or players.has(peer_id) or not _peers[peer_id].map_loaded:
+		return
+	_add_avatar(map, peer_id, spawn_position(peer_id))
+	_send_map_state(map, peer_id)
+	map.greet(peer_id)
+
+
+func _add_avatar(map: Node3D, peer_id: int, position: Vector3) -> void:
+	var avatar := PLAYER_SCENE.instantiate()
+	avatar.name = "Player%d" % peer_id
+	avatar.peer_id = peer_id
+	avatar.position = position
+	map.add_child(avatar)
+	avatar.tint(OTHERS_COLOR)
+	players[peer_id] = avatar
+
+
+func _remove_avatar(peer_id: int) -> void:
+	if players.has(peer_id):
+		_targets.erase(players[peer_id])
+		players[peer_id].queue_free()
+		players.erase(peer_id)
+
+#endregion
+#region Maps
+
+## Moves one player to another map; everyone else stays put. Host or offline only.
+func change_map(map_id: String, peer_id := HOST_ID) -> void:
+	if not multiplayer.is_server() or not Maps.ALL.has(map_id):
+		return
+	if peer_id == HOST_ID:
+		_move_self(map_id)
+	elif _peers.has(peer_id):
+		_move_guest(peer_id, map_id)
+
+
+## Starts everyone over on one map. Call unload_maps() first.
+func gather(map_id: String) -> void:
+	_move_self(map_id)
+	for peer_id: int in _peers:
+		if _peers[peer_id].welcomed:
+			_move_guest(peer_id, map_id)
+
+
+## Frees every map at once. Not safe to call from a map's own code.
+func unload_maps() -> void:
+	for map: Node3D in _maps.values():
+		if map != _map:
+			map.get_parent().free()
+	get_tree().unload_current_scene()
+	_map = null
+	_maps.clear()
+	players.clear()
+
+
+## The server's own player. If guests are still on the old map, it keeps running unseen.
+func _move_self(map_id: String) -> void:
+	var old := _map
+	if old != null and _has_guests(_map_id):
+		if map_id == _map_id:
+			return
+		_send_to_background(old)
+		old = null
+	else:
+		_maps.erase(_map_id)
+	players.erase(HOST_ID)
+	_map_id = map_id
+	if not _maps.has(map_id):
+		_load_current_map()
+		return
+	if old != null:
+		get_tree().root.remove_child(old)
+		old.queue_free()
+	_bring_to_front(_maps[map_id])
+
+
+func _move_guest(peer_id: int, map_id: String) -> void:
+	var peer: Dictionary = _peers[peer_id]
+	var old_id: String = peer.map_id
+	_remove_avatar(peer_id)
+	peer.map_id = map_id
+	peer.map_serial += 1
+	peer.map_loaded = false
+	_unload_if_empty(old_id)
+	if map_id != _map_id and not _maps.has(map_id):
+		_open_in_background(map_id)
+	_load_map.rpc_id(peer_id, map_id, peer.map_serial)
+
+
+func _load_current_map() -> void:
+	_map = null
+	_targets.clear()
+	get_tree().change_scene_to_file(Maps.ALL[_map_id].scene)
+
+
+func _open_in_background(map_id: String) -> void:
+	var map: Node3D = load(Maps.ALL[map_id].scene).instantiate()
+	map.get_node("PlayRig").free() # The host's player, camera, and HUD aren't there.
+	_maps[map_id] = map
+	_add_background_world().add_child(map)
+
+
+func _send_to_background(map: Node3D) -> void:
+	var rig := map.get_node("PlayRig")
+	map.remove_child(rig)
+	rig.queue_free()
+	get_tree().current_scene = null
+	get_tree().root.remove_child(map)
+	_add_background_world().add_child(map)
+
+
+func _bring_to_front(map: Node3D) -> void:
+	var world := map.get_parent()
+	world.remove_child(map)
+	world.queue_free()
+	var rig: Node3D = PLAY_RIG_SCENE.instantiate()
+	rig.position = map.spawn_point
+	map.add_child(rig)
+	get_tree().root.add_child(map)
+	get_tree().current_scene = map
+	_arrive(map)
+
+
+## A place for a map to run without being drawn, or touching the maps around it.
+func _add_background_world() -> SubViewport:
+	var world := SubViewport.new()
+	world.own_world_3d = true
+	world.size = Vector2i(2, 2)
+	world.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(world)
+	return world
+
+
+func _has_guests(map_id: String) -> bool:
+	return _peers.values().any(func(peer: Dictionary) -> bool: return peer.map_id == map_id)
+
+
+func _unload_if_empty(map_id: String) -> void:
+	if map_id != _map_id and _maps.has(map_id) and not _has_guests(map_id):
+		_maps[map_id].get_parent().queue_free()
+		_maps.erase(map_id)
+
+
+## Called by every map once it's ready.
+func map_ready(map: Node3D) -> void:
+	if map.has_node("PlayRig"): # Not when it opens in the background.
+		_arrive(map)
+
+
+## This machine's own player is now on the map.
+func _arrive(map: Node3D) -> void:
+	_map = map
+	var player: Node3D = map.get_node("PlayRig/Player")
+	player.peer_id = multiplayer.get_unique_id()
+	if multiplayer.is_server():
+		_map_id = map.map_id
+		_maps[_map_id] = map
+		players[HOST_ID] = player
+		map.greet(HOST_ID)
+		for peer_id: int in _peers:
+			_admit(peer_id)
+	else:
+		players = { player.peer_id: player }
+		if state == State.JOINED and _map_serial >= 0:
+			_map_loaded.rpc_id(HOST_ID, _map_serial)
+
+
+## Which loaded map a node is on.
+func map_of(node: Node) -> Node3D:
+	for map: Node3D in _maps.values():
+		if map.is_ancestor_of(node):
+			return map
+	return _map
+
+
+## Server only: peer IDs of the players on a map.
+func players_on(map: Node3D) -> Array[int]:
+	var here: Array[int] = []
+	for peer_id: int in players:
+		if map.is_ancestor_of(players[peer_id]):
+			here.append(peer_id)
+	return here
+
+
+## Guests line up beside the entrance, so nobody spawns inside anyone else.
+func spawn_position(peer_id: int) -> Vector3:
+	var map: Node3D = _map if peer_id == HOST_ID else _maps[_peers[peer_id].map_id]
+	return map.spawn_point + Vector3(1.2 * (_peers.keys().find(peer_id) + 1), 0.0, 0.0)
+
+
+func is_local_player(node: Node) -> bool:
+	return players.get(multiplayer.get_unique_id()) == node
+
+
+## For pickups and harvested nodes: removes them here and for guests.
+func remove_from_map(node: Node) -> void:
+	var map := map_of(node)
+	if not node.is_in_group("drops"):
+		map.removed.append(String(map.get_path_to(node)))
+	node.queue_free()
+	map.changed = true
+
+#endregion
+#region Requests. Called by local input and UI; on a guest they go to the host.
+
+func request_attack(direction: Vector3) -> void:
+	if multiplayer.is_server():
+		_attack(HOST_ID, direction)
+	elif state == State.JOINED:
+		_ask_attack.rpc_id(HOST_ID, direction)
+
+
+func request_interact(node: Node) -> void:
+	if multiplayer.is_server():
+		_interact(HOST_ID, node)
+	elif state == State.JOINED and _map != null:
+		_ask_interact.rpc_id(HOST_ID, String(_map.get_path_to(node)))
+
+
+func request_reset() -> void:
+	if multiplayer.is_server():
+		SaveManager.reset_progress()
+	elif state == State.JOINED:
+		_ask_reset.rpc_id(HOST_ID)
+
+
+func send_move(direction: Vector3) -> void:
+	if state == State.JOINED:
+		_move.rpc_id(HOST_ID, direction)
+
+
+## Host only: where a guest is currently steering.
+func guest_direction(peer_id: int) -> Vector3:
+	var peer: Dictionary = _peers.get(peer_id, {})
+	if peer.is_empty() or Time.get_ticks_msec() - peer.direction_ms > INPUT_TIMEOUT_MS:
+		return Vector3.ZERO
+	return peer.direction
+
+
+func _attack(peer_id: int, direction: Vector3) -> void:
+	if not players.has(peer_id) or not Combat.request_attack(players[peer_id], direction):
+		return
+	var armed := SaveManager.is_armed(peer_id)
+	_animate_attack(players[peer_id], direction, armed)
+	for other_id in players_on(map_of(players[peer_id])):
+		if other_id != HOST_ID:
+			_show_attack.rpc_id(other_id, peer_id, direction, armed)
+
+
+func _animate_attack(player: Node3D, direction: Vector3, armed: bool) -> void:
+	if armed:
+		player.show_swing(direction)
+	else:
+		player.show_punch(direction)
+
+
+func _interact(peer_id: int, node: Node) -> void:
+	if not players.has(peer_id) or Combat.is_down(players[peer_id]):
+		return
+	if node is Interactable and not node.is_queued_for_deletion() and node.overlaps_body(players[peer_id]):
+		node.interact(peer_id)
+
+#endregion
+#region Guest -> host RPCs. Nothing in these arguments is trusted.
+
+## The sender's ID if it may act on the map right now, otherwise 0.
+func _sender(kind: String, max_per_second: int) -> int:
+	var peer_id := multiplayer.get_remote_sender_id()
+	if not multiplayer.is_server() or not _within_rate(peer_id, kind, max_per_second):
+		return 0
+	return peer_id if players.has(peer_id) else 0
+
+
+func _within_rate(peer_id: int, kind: String, max_per_second: int) -> bool:
+	if not _peers.has(peer_id):
+		return false
+	var second := Time.get_ticks_msec() / 1000
+	var rate: Array = _peers[peer_id].rates.get_or_add(kind, [second, 0])
+	if rate[0] != second:
+		rate[0] = second
+		rate[1] = 0
+	rate[1] += 1
+	if rate[1] > max_per_second * FLOOD_FACTOR:
+		_kick(peer_id, "flooding (%s)" % kind)
+	return rate[1] <= max_per_second
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _hello(protocol: int) -> void:
+	var peer_id := multiplayer.get_remote_sender_id()
+	if not multiplayer.is_server() or not _within_rate(peer_id, "hello", 1) or _peers[peer_id].welcomed:
+		return
+	if protocol != PROTOCOL:
+		_kick(peer_id, "protocol %d, expected %d" % [protocol, PROTOCOL])
+		return
+	_peers[peer_id].welcomed = true
+	SaveManager.add_guest(peer_id)
+	_show_world.rpc_id(peer_id, SaveManager.world)
+	_send_guest(peer_id)
+	_move_guest(peer_id, _map_id) # Guests start out with the host.
+	SaveManager.notify("A player joined.")
+	session_changed.emit()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _map_loaded(serial: int) -> void:
+	var peer_id := multiplayer.get_remote_sender_id()
+	if not multiplayer.is_server() or not _within_rate(peer_id, "map", MAX_ACTIONS_PER_SECOND):
+		return
+	if _peers[peer_id].welcomed and serial == _peers[peer_id].map_serial:
+		_peers[peer_id].map_loaded = true
+		_admit(peer_id)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 1)
+func _move(direction: Vector3) -> void:
+	var peer_id := _sender("move", MAX_MOVES_PER_SECOND)
+	if peer_id == 0 or not direction.is_finite():
+		return
+	direction.y = 0.0
+	_peers[peer_id].direction = direction.limit_length(1.0)
+	_peers[peer_id].direction_ms = Time.get_ticks_msec()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_attack(direction: Vector3) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id != 0:
+		_attack(peer_id, direction) # Combat checks the direction, cooldown, and reach.
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_interact(path: String) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id == 0 or path.length() > MAX_PATH_LENGTH:
+		return
+	var map := map_of(players[peer_id])
+	var node := map.get_node_or_null(path)
+	if node != null and map.is_ancestor_of(node):
+		_interact(peer_id, node)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_reset() -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id != 0:
+		SaveManager.notify("Only the host can reset progress.", peer_id)
+
+#endregion
+#region Host -> guest RPCs
+
+func _send_world() -> void:
+	if state == State.HOSTING:
+		for peer_id: int in SaveManager.guests:
+			_show_world.rpc_id(peer_id, SaveManager.world)
+
+
+func _send_guest(peer_id: int) -> void:
+	_show_player.rpc_id(peer_id, SaveManager.guests[peer_id])
+
+
+func _send_notice(peer_id: int, text: String) -> void:
+	if SaveManager.guests.has(peer_id):
+		_show_notice.rpc_id(peer_id, text)
+
+
+func _send_map_state(map: Node3D, peer_id: int) -> void:
+	var drops := {}
+	for drop: Node3D in get_tree().get_nodes_in_group("drops"):
+		if drop.get_parent() == map and not drop.is_queued_for_deletion():
+			drops[String(drop.name)] = [drop.item, drop.position]
+	_show_map_state.rpc_id(peer_id, _peers[peer_id].map_serial, map.removed, drops, map.is_night)
+
+
+func _send_snapshot(map: Node3D) -> void:
+	var here := players_on(map)
+	if here.is_empty() or here == [HOST_ID]:
+		return
+	var player_states := {}
+	for peer_id in here:
+		var player: Node3D = players[peer_id]
+		player_states[peer_id] = [player.global_position, player.get_yaw(), Combat.is_down(player)]
+	var mob_states := {}
+	for mob: Node3D in get_tree().get_nodes_in_group("mobs"):
+		if mob.get_parent() == map:
+			mob_states[String(mob.name)] = [mob.global_position, mob.rotation.y, mob.type, mob.is_winding_up()]
+	for peer_id in here:
+		if peer_id != HOST_ID:
+			_show_snapshot.rpc_id(peer_id, _peers[peer_id].map_serial, player_states, mob_states)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _load_map(map_id: String, serial: int) -> void:
+	if state != State.JOINED or not Maps.ALL.has(map_id): # Never a path from the network.
+		return
+	_map_id = map_id
+	_map_serial = serial
+	_load_current_map()
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_world(world: Dictionary) -> void:
+	if state == State.JOINED:
+		SaveManager.show_host_world(world)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_player(player: Dictionary) -> void:
+	if state == State.JOINED:
+		SaveManager.show_host_player(player)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_notice(text: String) -> void:
+	SaveManager.notify(text.left(200))
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_attack(peer_id: int, direction: Vector3, armed: bool) -> void:
+	if players.has(peer_id) and direction.is_finite():
+		_animate_attack(players[peer_id], direction, armed)
+
+
+## Everything about the map that changes now and then. Always complete, so it also works for
+## someone who just arrived.
+@rpc("authority", "call_remote", "reliable")
+func _show_map_state(serial: int, removed: Array, drops: Dictionary, night: bool) -> void:
+	if _map == null or serial != _map_serial:
+		return
+	for path: Variant in removed:
+		var node := _map.get_node_or_null(str(path))
+		if node is Area3D and _map.is_ancestor_of(node):
+			node.queue_free()
+	for drop: Node in get_tree().get_nodes_in_group("drops"):
+		if not drops.has(String(drop.name)):
+			drop.queue_free()
+	for drop_name: Variant in drops:
+		var drop: Variant = drops[drop_name]
+		if not _map.has_node(str(drop_name)) and drop is Array and drop.size() == 2 \
+				and Materials.ALL.has(drop[0]) and drop[1] is Vector3:
+			_map.add_child(Combat.make_drop(str(drop_name), drop[0], drop[1]))
+	if Maps.get_map(_map_id).night:
+		_map.set_night(night)
+
+
+## Where everyone is. Anything not listed is gone.
+@rpc("authority", "call_remote", "unreliable_ordered", 1)
+func _show_snapshot(serial: int, player_states: Dictionary, mob_states: Dictionary) -> void:
+	if _map == null or serial != _map_serial:
+		return
+	for peer_id: int in players.keys():
+		if not player_states.has(peer_id) and not is_local_player(players[peer_id]):
+			_remove_avatar(peer_id)
+	for peer_id: Variant in player_states:
+		var player: Variant = player_states[peer_id]
+		if peer_id is int and _is_pose(player, 3):
+			if not players.has(peer_id):
+				_add_avatar(_map, peer_id, player[0])
+			_targets[players[peer_id]] = player
+			players[peer_id].set_down(player[2] == true)
+
+	for mob: Node in get_tree().get_nodes_in_group("mobs"):
+		if not mob_states.has(String(mob.name)):
+			_targets.erase(mob)
+			mob.remove_from_group("mobs")
+			mob.queue_free()
+	for mob_name: Variant in mob_states:
+		var mob_state: Variant = mob_states[mob_name]
+		if _is_pose(mob_state, 4) and Mobs.ALL.has(mob_state[2]):
+			var mob := _map.get_node_or_null(str(mob_name))
+			if mob == null:
+				mob = Combat.make_mob(str(mob_name), mob_state[2], mob_state[0])
+				_map.add_child(mob)
+			if mob.is_in_group("mobs"):
+				_targets[mob] = mob_state
+				mob.show_windup(mob_state[3] == true)
+
+
+func _is_pose(value: Variant, size: int) -> bool:
+	return value is Array and value.size() == size and value[0] is Vector3 and value[0].is_finite() \
+			and value[1] is float and is_finite(value[1])
+
+#endregion
+
+
+func _physics_process(delta: float) -> void:
+	if state == State.HOSTING:
+		_host_tick(delta)
+	elif state == State.JOINED:
+		_guest_tick(delta)
+
+
+func _host_tick(delta: float) -> void:
+	for peer_id: int in _peers.keys():
+		var peer: Dictionary = _peers[peer_id]
+		if not peer.welcomed and Time.get_ticks_msec() - peer.connected_ms > HELLO_TIMEOUT_MS:
+			_kick(peer_id, "never said hello")
+	_snapshot_timer += delta
+	var snapshot_due := _snapshot_timer >= SNAPSHOT_SECONDS
+	if snapshot_due:
+		_snapshot_timer = 0.0
+	for map: Node3D in _maps.values():
+		if map.changed:
+			map.changed = false
+			for peer_id in players_on(map):
+				if peer_id != HOST_ID:
+					_send_map_state(map, peer_id)
+		if snapshot_due:
+			_send_snapshot(map)
+
+
+## Glides characters and mobs toward where the host last said they are.
+func _guest_tick(delta: float) -> void:
+	var weight := 1.0 - exp(-GUEST_SMOOTHING * delta)
+	for node: Node3D in _targets:
+		var target: Array = _targets[node]
+		if node.global_position.distance_to(target[0]) > SNAP_DISTANCE:
+			node.global_position = target[0]
+			node.reset_physics_interpolation()
+		else:
+			node.global_position = node.global_position.lerp(target[0], weight)
+		if node.is_in_group("player"):
+			node.set_yaw(lerp_angle(node.get_yaw(), target[1], weight))
+		else:
+			node.rotation.y = lerp_angle(node.rotation.y, target[1], weight)

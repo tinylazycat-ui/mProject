@@ -1,6 +1,6 @@
 # SPEC
 
-**Current version: v0.4.x** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
+**Current version: v0.5** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
 
 The current build contract. Scope and milestones are in `ROADMAP.md`; agent and security rules are in `AGENTS.md`.
 
@@ -128,3 +128,43 @@ Replaces the v0.4 notes above where they differ.
 - [ ] Reset progress needs a confirmation, always ends at Home's spawn point as a new game (from Home, Wild, a night check, or a knockout), and stays reset after a restart
 - [ ] Map labels never show through the inventory or controls panels
 - [ ] Left-click, middle-drag, and Tab work in a Web export without triggering browser actions
+
+## v0.5: Local Co-Op Skeleton (127.0.0.1)
+Two to four copies of the native game on one PC, all running the same version of the project (close and reopen every copy after an update; a mismatched guest is turned away). Playing alone is unchanged and opens no network port. No GodotSteam, Tailscale, or web co-op yet.
+
+- **Layers:** `net/net.gd` (autoload `Net`) runs the session and holds every RPC. `net/transport.gd` is what a transport must provide; `net/enet_transport.gd` is the ENet one. Game code never touches ENet.
+- **Connection:** binds to 127.0.0.1 only, port 28450, up to 3 guests. It refuses to listen on all interfaces.
+- **Host decides everything:** guests send a move direction, attack, interact, or reset request. The host checks sender, NaN/inf, bounds, range, cooldown, and rate, then sends back the results. Flooding, a wrong protocol version, or never saying hello gets a guest disconnected. Guests can't message each other.
+- **Guests:** play a temporary character held by the host, and share the host's story. Their own saves are put aside untouched and come back when they leave.
+- **Reset progress:** host only. It also resets guests' characters.
+- **Knockouts in co-op:** you get back up at that map's entrance after a moment, instead of going Home.
+- **Night check in co-op:** everyone standing in Wild eats one cooked food; one fed player is enough to pass. If it fails, the next player to enter Wild starts another try.
+- **Separate travel:** a portal moves only the player who walks in, and only the host can move anyone. The host keeps running every map that has players on it, unseen if it isn't there itself. An empty map unloads and starts fresh next time. New guests start on the host's map.
+- **Unarmed punch:** new characters start with no weapon, and left-click punches. Punches reach 1.6 m, weapons 2.4 m, with the same cooldown. Any hit still knocks a mob out; the lower punch damage is only data until HP exists. Crafting the Short Sword equips it.
+- **Attack checks (host):** no attacks while knocked out, during the cooldown, with a bad direction, or with a non-weapon in the weapon slot.
+- **Inventories are per player,** not shared. Story progress is shared.
+
+**Known limits:** Guests can't bring or keep their own character. Guest movement isn't predicted, so it will feel delayed on a real network.
+
+### Running two copies
+Use the Host and Join buttons in the controls panel, or in PowerShell (`godot` is your Godot 4.8 executable):
+```
+godot --path godot-mproject -- --host
+godot --path godot-mproject -- --join --profile=guest
+```
+`--port=28451` changes the port (use it on both). `--profile=name` gives that copy its own saves. Without it, both copies share the same save files, and whichever saves last wins.
+
+### Checklist
+- [ ] Playing alone works as before, with no Host or Join
+- [ ] Host, then Join: both see each other move (you are blue, others orange)
+- [ ] A guest's pickups, crafting, and drops go only to that guest; story progress is shared
+- [ ] A guest can kill mobs and be knocked out, and both screens agree
+- [ ] A portal moves only the player who uses it, whether host or guest; the other one can keep moving, picking things up, and fighting
+- [ ] Meeting again on either map works, and both see the same pickups and mobs
+- [ ] A new character punches, and has to get closer than with a sword; both screens show the punch
+- [ ] Crafting the Short Sword equips it (Tab), and left-click swings it. After Reset progress, you punch again
+- [ ] A new copy can join while the host is in Wild
+- [ ] A guest's Reset progress is refused; the host's resets both
+- [ ] Guest leaves: the character disappears for the host, and the guest is back Home with their own items
+- [ ] Host leaves or closes the window: the guest is sent Home with a message
+- [ ] Join with no host gives up after 5 seconds, and the game stays playable
