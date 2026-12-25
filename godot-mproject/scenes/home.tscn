@@ -3,6 +3,9 @@
 [ext_resource type="PackedScene" path="res://scenes/prefabs/play_rig.tscn" id="1_rig"]
 [ext_resource type="PackedScene" path="res://scenes/prefabs/portal.tscn" id="2_portal"]
 [ext_resource type="Shader" path="res://assets/ground_grid.gdshader" id="3_grid"]
+[ext_resource type="Script" path="res://scripts/map.gd" id="4_map"]
+[ext_resource type="PackedScene" path="res://scenes/prefabs/station.tscn" id="5_station"]
+[ext_resource type="PackedScene" path="res://scenes/prefabs/pickup.tscn" id="6_pickup"]
 
 [sub_resource type="Environment" id="Environment_map"]
 background_mode = 1
@@ -22,6 +25,8 @@ albedo_color = Color(0.55, 0.42, 0.3, 1)
 albedo_color = Color(0.7, 0.6, 0.5, 1)
 
 [node name="Home" type="Node3D"]
+script = ExtResource("4_map")
+map_id = "home"
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_map")
@@ -67,6 +72,76 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 1.25, 3)
 use_collision = true
 size = Vector3(5, 2.5, 4)
 material = SubResource("Material_house")
+
+[node name="Bonfire" parent="." instance=ExtResource("5_station")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 0)
+recipes = Array[String](["herb_broth", "cooked_egg"])
+prompt = "Cook"
+size = Vector3(0.9, 0.5, 0.9)
+color = Color(0.95, 0.45, 0.1, 1)
+
+[node name="Workbench" parent="." instance=ExtResource("5_station")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0, 3)
+recipes = Array[String](["pickaxe", "short_sword", "axe"])
+prompt = "Craft"
+size = Vector3(1.8, 0.9, 0.9)
+color = Color(0.6, 0.4, 0.22, 1)
+
+[node name="Pickups" type="Node3D" parent="."]
+
+[node name="Stone1" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0, -4)
+
+[node name="Stone2" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0, -3)
+
+[node name="Stone3" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, 3)
+
+[node name="Stone4" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, -8)
+
+[node name="Stone5" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 8)
+
+[node name="Stone6" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 0, -3)
+
+[node name="Wood1" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, -5)
+item = "wood"
+
+[node name="Wood2" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 0, -6)
+item = "wood"
+
+[node name="Wood3" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0, 6)
+item = "wood"
+
+[node name="Wood4" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2, 0, 9)
+item = "wood"
+
+[node name="Wood5" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, -1)
+item = "wood"
+
+[node name="Fiber1" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 0, -9)
+item = "fiber"
+
+[node name="Fiber2" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 9)
+item = "fiber"
+
+[node name="Fiber3" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 9)
+item = "fiber"
+
+[node name="Egg1" parent="Pickups" instance=ExtResource("6_pickup")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10, 0, 8)
+item = "egg"
 
 [node name="Portal" parent="." instance=ExtResource("2_portal")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -10)

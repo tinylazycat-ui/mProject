@@ -1,6 +1,6 @@
 # SPEC
 
-**Current version: v0.3** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
+**Current version: v0.4** (see the end of this file). Older sections stay as the baseline; where they conflict, the newest wins.
 
 The current build contract. Scope and milestones are in `ROADMAP.md`; agent and security rules are in `AGENTS.md`.
 
@@ -81,3 +81,25 @@ First slice of the v0.3 milestone: two maps, travel between them, starter data, 
 - [ ] After using a portal, both save files exist, and player and world data are in the right one
 - [ ] `test_feel.tscn` still runs
 - [ ] Portals and saves also work in a Web export, including after a page reload
+
+## v0.4: Home Tutorial & Story Steps 1–3
+The 3-step opening as placeholders: floor pickups, two stations, two harvest nodes, one night. The top-left HUD panel shows only the step and its objectives. Pickups and other messages go to a separate log at the bottom left (newest last, 8 at most, hidden after 6 quiet seconds) and to the console. **F** uses stations and nodes; floor items are picked up by walking over them.
+
+1. **Settle in (Home):** pick up stone, wood, and fiber; cook at the bonfire. Eggs are optional.
+2. **Make tools:** craft a pickaxe or axe, and a short sword, at the workbench; harvest a rock (pickaxe) or tree (axe) in Wild.
+3. **Survive (Wild):** night falls for 15 seconds. You need one cooked food at the end. If you leave or have none, re-enter Wild to retry.
+
+- **Maps:** `data/maps.gd` holds `danger_level`, pickups, and reset fields. Home is danger level 1: floor pickups only, no enemies or nodes. The reset fields are placeholders; pickups and nodes come back whenever a map loads.
+- **Story state:** `world.json` stores the step, objective flags, and whether the opening is complete. Objectives done early still count.
+- **Saving:** on each new objective, each craft, and each portal trip.
+
+**Not built yet:** map reset timers, enemies and damage, gear stats and equipping, inventory UI, and anything after Step 3.
+
+### Checklist
+- [ ] A new game can be played from Step 1 to "Opening complete"
+- [ ] Quitting and restarting mid-step keeps the step, objectives, and items
+- [ ] A v0.3 save still loads
+- [ ] The night check fails without cooked food and can be retried
+- [ ] Each action shows a HUD message and prints to the console
+- [ ] `test_feel.tscn` still runs
+- [ ] The opening and restart both work in a Web export

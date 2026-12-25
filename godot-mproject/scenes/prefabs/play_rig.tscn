@@ -2,6 +2,8 @@
 
 [ext_resource type="Script" path="res://scripts/player_test.gd" id="1_player"]
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="2_camera"]
+[ext_resource type="Script" path="res://scripts/story_hud.gd" id="3_story"]
+[ext_resource type="Script" path="res://scripts/message_log.gd" id="4_log"]
 
 [sub_resource type="StandardMaterial3D" id="Material_yellow"]
 albedo_color = Color(0.85, 0.7, 0.3, 1)
@@ -97,6 +99,7 @@ text = "Reset (R)"
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "WASD / arrows: move
+F: use
 Q / E: rotate 45°
 Right-drag: orbit
 Wheel: zoom"
@@ -126,6 +129,56 @@ autowrap_mode = 3
 layout_mode = 2
 focus_mode = 0
 text = "Top-Down"
+
+[node name="StoryPanel" type="PanelContainer" parent="HUD"]
+offset_left = 12.0
+offset_top = 12.0
+offset_right = 300.0
+mouse_filter = 2
+script = ExtResource("3_story")
+
+[node name="Margin" type="MarginContainer" parent="HUD/StoryPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="Story" type="Label" parent="HUD/StoryPanel/Margin"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 3
+
+[node name="LogPanel" type="PanelContainer" parent="HUD"]
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -12.0
+offset_right = 300.0
+offset_bottom = -12.0
+grow_vertical = 0
+mouse_filter = 2
+script = ExtResource("4_log")
+
+[node name="Margin" type="MarginContainer" parent="HUD/LogPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="Log" type="Label" parent="HUD/LogPanel/Margin"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.85, 0.5, 1)
+theme_override_font_sizes/font_size = 13
+autowrap_mode = 3
+
+[node name="HideTimer" type="Timer" parent="HUD/LogPanel"]
+wait_time = 6.0
+one_shot = true
 
 [connection signal="toggled" from="HUD/Panel/Margin/Options/DragOrbit" to="CameraRig" method="set_orbit_enabled"]
 [connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Snap" to="CameraRig" method="quick_snap"]
