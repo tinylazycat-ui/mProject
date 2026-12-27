@@ -20,13 +20,18 @@ const Maps := preload("res://data/maps.gd")
 const Mobs := preload("res://data/mobs.gd")
 const Materials := preload("res://data/materials.gd")
 const Interactable := preload("res://scripts/interactable.gd")
+const Portal := preload("res://scripts/portal.gd")
 const PLAYER_SCENE := preload("res://scenes/prefabs/player.tscn")
 const PLAY_RIG_SCENE := preload("res://scenes/prefabs/play_rig.tscn")
 
+## Shown on the HUD and compared before anyone can join. Change it for every build you share.
+const GAME_VERSION := "v0.5"
 const HOST_ID := 1
 ## Bump when RPCs change. Mismatched guests are turned away.
-const PROTOCOL := 2
+const PROTOCOL := 4
 const LOCAL_ADDRESS := "127.0.0.1"
+## Lets other PCs on the LAN connect. Only used when asked for; hosting is local by default.
+const ALL_INTERFACES := "*"
 const DEFAULT_PORT := 28450
 const MAX_CLIENTS := 3
 const JOIN_TIMEOUT := 5.0
@@ -42,14 +47,26 @@ const SNAPSHOT_SECONDS := 1.0 / 30.0
 const GUEST_SMOOTHING := 20.0
 ## Farther than this is a teleport (respawn), so don't glide there.
 const SNAP_DISTANCE := 3.0
-## On every screen, you are blue and everyone else is this.
-const OTHERS_COLOR := Color(0.9, 0.5, 0.2)
+## How far around a blocked spot to look for a clear one.
+const SEARCH_RADIUS := 8.0
+const SEARCH_STEP := 0.5
+const SEARCH_DIRECTIONS := 12
+## By session slot: the host is slot 0, and each guest gets the lowest free one.
+const SLOT_COLORS: Array[Color] = [
+	Color(0.25, 0.5, 0.85), # Blue
+	Color(0.9, 0.5, 0.2), # Orange
+	Color(0.3, 0.7, 0.35), # Green
+	Color(0.65, 0.4, 0.8), # Purple
+]
 
 var state := State.OFFLINE
 var port := DEFAULT_PORT
 var players := {} # Peer ID -> their character. The host has everyone; guests only who is on their map.
 
+var roster := {} # Peer ID -> [slot, name], for everyone in the session. The host decides it.
+
 var _peers := {} # Host only: peer ID -> connection record, see _on_peer_connected.
+var _refused := {} # Host only: peer IDs with another game version, until they are gone.
 var _map: Node3D = null # The map this machine's own player is on. Null while it loads.
 var _map_id := "home"
 var _maps := {} # Server only: map ID -> every loaded map, including the one above.
@@ -62,18 +79,25 @@ func _ready() -> void:
 	# Guests can't message each other, and no message can carry an object.
 	multiplayer.server_relay = false
 	multiplayer.allow_object_decoding = false
+	# Versions are compared before a peer is let in. Until then, RPCs don't work in either direction.
+	multiplayer.auth_callback = _on_version_received
+	multiplayer.peer_authenticating.connect(_send_version)
+	multiplayer.peer_authentication_failed.connect(func(peer_id: int) -> void: _refused.erase(peer_id))
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_drop_peer)
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_end_session.bind("Could not join."), CONNECT_DEFERRED)
-	multiplayer.server_disconnected.connect(_end_session.bind("The host closed the session."), CONNECT_DEFERRED)
+	multiplayer.server_disconnected.connect(_on_host_lost, CONNECT_DEFERRED)
 	SaveManager.story_changed.connect(_send_world)
 	SaveManager.guest_changed.connect(_send_guest)
 	SaveManager.guest_notified.connect(_send_notice)
+	_reset_roster()
 	_read_command_line()
 
 
 func _exit_tree() -> void:
+	if state == State.HOSTING:
+		SaveManager.save_all() # Guests keep what they picked up, as when hosting is stopped.
 	multiplayer.multiplayer_peer.close() # Tell the others right away instead of timing out.
 
 
@@ -99,8 +123,9 @@ func host(address := LOCAL_ADDRESS) -> bool:
 		SaveManager.notify("Could not host on port %d. Is it already in use?" % port)
 		return false
 	multiplayer.multiplayer_peer = peer
+	_reset_roster()
 	_set_state(State.HOSTING)
-	SaveManager.notify("Hosting on %s:%d" % [address, port])
+	SaveManager.notify("Hosting on %s, port %d" % ["all interfaces" if address == ALL_INTERFACES else address, port])
 	return true
 
 
@@ -147,17 +172,70 @@ func _set_state(new_state: State) -> void:
 	session_changed.emit()
 
 
+## Host and guest both send theirs, so each can tell its own player about a mismatch.
+func _send_version(peer_id: int) -> void:
+	multiplayer.send_auth(peer_id, GAME_VERSION.to_utf8_buffer())
+
+
+func _on_version_received(peer_id: int, data: PackedByteArray) -> void:
+	if _refused.has(peer_id):
+		return
+	if data == GAME_VERSION.to_utf8_buffer():
+		multiplayer.complete_auth(peer_id)
+		return
+	var other: String = SaveManager.clean_name(data.slice(0, SaveManager.MAX_NAME_LENGTH).get_string_from_ascii())
+	if state == State.HOSTING:
+		# Never let in. The guest leaves once it has our version, or is dropped after auth_timeout.
+		# Disconnecting it right here could lose the message that tells it why.
+		_refused[peer_id] = true
+		SaveManager.notify("Turned a player away: they have %s, you have %s." % [other, GAME_VERSION])
+	else:
+		# Deferred: the connection can't be replaced while it is being read.
+		_on_version_mismatch.call_deferred(other)
+
+
+func _on_version_mismatch(host_version: String) -> void:
+	if state != State.JOINING:
+		return
+	var message := "Version mismatch: the host has %s, you have %s. You both need the same version." % [host_version, GAME_VERSION]
+	_end_session(message)
+	_show_dialog(message)
+
+
 func _on_connected() -> void:
 	SaveManager.begin_guest_session()
 	_map_serial = -1 # Until the host says which map to load.
 	_maps.clear()
+	roster.clear()
 	_set_state(State.JOINED)
-	_hello.rpc_id(HOST_ID, PROTOCOL)
+	_hello.rpc_id(HOST_ID, PROTOCOL, SaveManager.guest_token(), SaveManager.settings.name)
 
 
 func _on_join_timeout(peer: MultiplayerPeer) -> void:
 	if state == State.JOINING and multiplayer.multiplayer_peer == peer:
 		_end_session("Could not join. Is the host running?")
+
+
+## Guest only: the host quit, stopped hosting, dropped out, or turned us away.
+func _on_host_lost() -> void:
+	if state == State.OFFLINE:
+		return
+	var message := "Host left the session. You are back in your own world."
+	if state == State.JOINING or _map_serial < 0: # Never let in, so most likely turned away.
+		message = "The host ended the connection before you got in. Are both copies the same version?"
+	_end_session(message)
+	_show_dialog(message)
+
+
+## Stays up until dismissed. A child of Net, so it survives the map change.
+func _show_dialog(message: String) -> void:
+	var dialog := AcceptDialog.new()
+	dialog.title = "Co-op"
+	dialog.dialog_text = message
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
 
 
 ## Every way a session can end, for host and guest alike. Safe to call twice.
@@ -173,6 +251,8 @@ func _end_session(message: String) -> void:
 	multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	_peers.clear()
+	_refused.clear()
+	_reset_roster()
 	_set_state(State.OFFLINE)
 	if was_joined:
 		# The current map belongs to the host's world, so go back to our own Home.
@@ -182,6 +262,56 @@ func _end_session(message: String) -> void:
 		get_tree().scene_changed.connect(SaveManager.notify.bind(message), CONNECT_ONE_SHOT)
 	else:
 		SaveManager.notify(message)
+
+#endregion
+#region Names and colors
+
+## Takes effect right away offline, otherwise from the next session.
+func set_player_name(text: String) -> void:
+	var cleaned: String = SaveManager.clean_name(text)
+	if cleaned == SaveManager.settings.name:
+		return
+	SaveManager.settings.name = cleaned
+	SaveManager.save_settings()
+	if state == State.OFFLINE:
+		_reset_roster()
+		_dress_all()
+
+
+## Only changes this screen.
+func set_nametags(enabled: bool) -> void:
+	SaveManager.settings.nametags = enabled
+	SaveManager.save_settings()
+	_dress_all()
+
+
+## Just this machine's player, as the host of its own world.
+func _reset_roster() -> void:
+	roster = { HOST_ID: _roster_entry(0, SaveManager.settings.name) }
+
+
+func _roster_entry(slot: int, wanted_name: String) -> Array:
+	var cleaned: String = SaveManager.clean_name(wanted_name)
+	return [slot, "Player %d" % (slot + 1) if cleaned.is_empty() else cleaned]
+
+
+func _free_slot() -> int:
+	var taken := roster.values().map(func(entry: Array) -> int: return entry[0])
+	var slot := 1
+	while slot in taken:
+		slot += 1
+	return slot
+
+
+func _dress(peer_id: int) -> void:
+	var entry: Array = roster.get(peer_id, [0, ""]) # Missing only until the host's list arrives.
+	players[peer_id].tint(SLOT_COLORS[entry[0]])
+	players[peer_id].set_nametag(entry[1], SaveManager.settings.nametags)
+
+
+func _dress_all() -> void:
+	for peer_id: int in players:
+		_dress(peer_id)
 
 #endregion
 #region Host: guests coming and going
@@ -209,7 +339,9 @@ func _drop_peer(peer_id: int) -> void:
 	_remove_avatar(peer_id)
 	_unload_if_empty(map_id)
 	SaveManager.remove_guest(peer_id)
+	roster.erase(peer_id)
 	if welcomed:
+		_send_roster()
 		SaveManager.save_all()
 		SaveManager.notify_all("A player left.")
 		session_changed.emit()
@@ -221,14 +353,55 @@ func _kick(peer_id: int, reason: String) -> void:
 	_drop_peer(peer_id)
 
 
-## Puts a guest's character on the map, once both sides have it loaded.
+## Puts a guest's character on the map, once both sides have it loaded. Tried every tick.
 func _admit(peer_id: int) -> void:
 	var map: Node3D = _maps.get(_peers[peer_id].map_id)
-	if map == null or players.has(peer_id) or not _peers[peer_id].map_loaded:
+	if map == null or players.has(peer_id) or not _peers[peer_id].map_loaded or not map.is_settled():
 		return
-	_add_avatar(map, peer_id, spawn_position(peer_id))
+	_add_avatar(map, peer_id, _arrival_position(map, peer_id))
 	_send_map_state(map, peer_id)
 	map.greet(peer_id)
+
+
+## A guest's last spot on this map, or the nearest clear one. If there is none, or they came
+## by portal, the same around the entrance.
+func _arrival_position(map: Node3D, peer_id: int) -> Vector3:
+	var entrance := spawn_position(peer_id)
+	for origin: Variant in [SaveManager.last_position(peer_id), entrance]:
+		if origin == null:
+			continue
+		if _is_clear(map, origin):
+			return origin
+		var radius := SEARCH_STEP
+		while radius <= SEARCH_RADIUS:
+			for i in SEARCH_DIRECTIONS:
+				var spot: Vector3 = origin + Vector3.RIGHT.rotated(Vector3.UP, TAU * i / SEARCH_DIRECTIONS) * radius
+				if _is_clear(map, spot):
+					return spot
+			radius += SEARCH_STEP
+	return entrance
+
+
+## True if a character fits here: on the ground, touching nothing solid, and not in a portal.
+func _is_clear(map: Node3D, spot: Vector3) -> bool:
+	var space := map.get_world_3d().direct_space_state
+	# From high above, because the overlap test below can't tell when it is deep inside a big
+	# prop: those are hollow to the physics engine. This hits their top instead of the ground.
+	var ray := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 20.0, spot + Vector3.DOWN)
+	var ground := space.intersect_ray(ray)
+	if ground.is_empty() or absf(ground.position.y - spot.y) > 0.3:
+		return false
+	var body := CapsuleShape3D.new() # Like player.tscn's, but slimmer, so standing against a wall is fine.
+	body.radius = 0.38
+	body.height = 1.8
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = body
+	query.transform.origin = ground.position + Vector3.UP * 1.0 # Just off the ground.
+	query.collide_with_areas = true
+	for hit in space.intersect_shape(query):
+		if not hit.collider is Area3D or hit.collider is Portal:
+			return false
+	return true
 
 
 func _add_avatar(map: Node3D, peer_id: int, position: Vector3) -> void:
@@ -237,8 +410,8 @@ func _add_avatar(map: Node3D, peer_id: int, position: Vector3) -> void:
 	avatar.peer_id = peer_id
 	avatar.position = position
 	map.add_child(avatar)
-	avatar.tint(OTHERS_COLOR)
 	players[peer_id] = avatar
+	_dress(peer_id)
 
 
 func _remove_avatar(peer_id: int) -> void:
@@ -257,6 +430,7 @@ func change_map(map_id: String, peer_id := HOST_ID) -> void:
 	if peer_id == HOST_ID:
 		_move_self(map_id)
 	elif _peers.has(peer_id):
+		SaveManager.set_location(map_id, null, peer_id)
 		_move_guest(peer_id, map_id)
 
 
@@ -382,11 +556,11 @@ func _arrive(map: Node3D) -> void:
 		_map_id = map.map_id
 		_maps[_map_id] = map
 		players[HOST_ID] = player
+		_dress(HOST_ID)
 		map.greet(HOST_ID)
-		for peer_id: int in _peers:
-			_admit(peer_id)
 	else:
 		players = { player.peer_id: player }
+		_dress(player.peer_id)
 		if state == State.JOINED and _map_serial >= 0:
 			_map_loaded.rpc_id(HOST_ID, _map_serial)
 
@@ -512,18 +686,27 @@ func _within_rate(peer_id: int, kind: String, max_per_second: int) -> bool:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _hello(protocol: int) -> void:
+func _hello(protocol: int, token: String, wanted_name: String) -> void:
 	var peer_id := multiplayer.get_remote_sender_id()
 	if not multiplayer.is_server() or not _within_rate(peer_id, "hello", 1) or _peers[peer_id].welcomed:
 		return
 	if protocol != PROTOCOL:
 		_kick(peer_id, "protocol %d, expected %d" % [protocol, PROTOCOL])
 		return
+	if not SaveManager.is_guest_key(token):
+		_kick(peer_id, "bad guest token")
+		return
+	var key := token.sha256_text() # Only the hash is kept, so the save file can't be used to pose as a guest.
+	var earlier_id: int = SaveManager.guest_with_key(key)
+	if earlier_id != 0:
+		_kick(earlier_id, "joined again from another connection") # One character can't be in two places.
 	_peers[peer_id].welcomed = true
-	SaveManager.add_guest(peer_id)
+	SaveManager.add_guest(peer_id, key)
+	roster[peer_id] = _roster_entry(_free_slot(), wanted_name)
+	_send_roster()
 	_show_world.rpc_id(peer_id, SaveManager.world)
 	_send_guest(peer_id)
-	_move_guest(peer_id, _map_id) # Guests start out with the host.
+	_move_guest(peer_id, SaveManager.last_map(peer_id)) # Where they left off, wherever the host is.
 	SaveManager.notify("A player joined.")
 	session_changed.emit()
 
@@ -535,7 +718,6 @@ func _map_loaded(serial: int) -> void:
 		return
 	if _peers[peer_id].welcomed and serial == _peers[peer_id].map_serial:
 		_peers[peer_id].map_loaded = true
-		_admit(peer_id)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 1)
@@ -581,6 +763,11 @@ func _send_world() -> void:
 			_show_world.rpc_id(peer_id, SaveManager.world)
 
 
+func _send_roster() -> void:
+	for peer_id: int in SaveManager.guests:
+		_show_roster.rpc_id(peer_id, roster)
+
+
 func _send_guest(peer_id: int) -> void:
 	_show_player.rpc_id(peer_id, SaveManager.guests[peer_id])
 
@@ -621,6 +808,7 @@ func _load_map(map_id: String, serial: int) -> void:
 		return
 	_map_id = map_id
 	_map_serial = serial
+	players.clear() # They go with the old map.
 	_load_current_map()
 
 
@@ -628,6 +816,19 @@ func _load_map(map_id: String, serial: int) -> void:
 func _show_world(world: Dictionary) -> void:
 	if state == State.JOINED:
 		SaveManager.show_host_world(world)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_roster(entries: Dictionary) -> void:
+	if state != State.JOINED or entries.size() > SLOT_COLORS.size():
+		return
+	roster.clear()
+	for peer_id: Variant in entries:
+		var entry: Variant = entries[peer_id]
+		if peer_id is int and entry is Array and entry.size() == 2 and entry[0] is int \
+				and entry[0] >= 0 and entry[0] < SLOT_COLORS.size() and entry[1] is String:
+			roster[peer_id] = _roster_entry(entry[0], entry[1])
+	_dress_all()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -721,10 +922,13 @@ func _host_tick(delta: float) -> void:
 		var peer: Dictionary = _peers[peer_id]
 		if not peer.welcomed and Time.get_ticks_msec() - peer.connected_ms > HELLO_TIMEOUT_MS:
 			_kick(peer_id, "never said hello")
+		else:
+			_admit(peer_id)
 	_snapshot_timer += delta
 	var snapshot_due := _snapshot_timer >= SNAPSHOT_SECONDS
 	if snapshot_due:
 		_snapshot_timer = 0.0
+		_track_locations()
 	for map: Node3D in _maps.values():
 		if map.changed:
 			map.changed = false
@@ -733,6 +937,16 @@ func _host_tick(delta: float) -> void:
 					_send_map_state(map, peer_id)
 		if snapshot_due:
 			_send_snapshot(map)
+
+
+## Kept up to date all the time, so it is right however a player leaves.
+func _track_locations() -> void:
+	for peer_id: int in players:
+		var player: Node3D = players[peer_id]
+		if Combat.is_down(player): # Leaving now must not skip waking up at the checkpoint.
+			SaveManager.set_location(SaveManager.checkpoint(peer_id), null, peer_id)
+		else:
+			SaveManager.set_location(map_of(player).map_id, player.global_position, peer_id)
 
 
 ## Glides characters and mobs toward where the host last said they are.

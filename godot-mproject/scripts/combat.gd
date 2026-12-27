@@ -114,8 +114,7 @@ func _take_id() -> int:
 	return _next_id - 1
 
 
-## Placeholder for dying: no penalty. Alone, you wake up at Home. In co-op, you get
-## back up at the map's entrance, near anyone still there.
+## Placeholder for dying: no penalty. You wake up at your checkpoint, alone or in co-op.
 func _knock_out(player: Node3D, attacker: String) -> void:
 	player.set_down(true)
 	SaveManager.notify("Knocked out by a %s!" % attacker, player.peer_id)
@@ -126,14 +125,15 @@ func _respawn(player_id: int) -> void:
 	_next_attack_ms.erase(player_id)
 	if not is_instance_id_valid(player_id): # The map changed, or the guest left.
 		return
-	if Net.is_online():
-		var player: Node3D = instance_from_id(player_id)
+	var player: Node3D = instance_from_id(player_id)
+	var checkpoint := SaveManager.checkpoint(player.peer_id)
+	if Net.is_online() and checkpoint == Net.map_of(player).map_id:
 		player.global_position = Net.spawn_position(player.peer_id)
 		player.reset_physics_interpolation()
 		player.set_down(false)
 	else:
 		SaveManager.save_all()
-		Net.change_map("home")
+		Net.change_map(checkpoint, player.peer_id)
 
 
 ## On the host, several maps can be loaded at once, all around the same coordinates.

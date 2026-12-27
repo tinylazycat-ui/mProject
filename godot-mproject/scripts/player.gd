@@ -11,6 +11,7 @@ var peer_id := 1
 @onready var _body: MeshInstance3D = $Visual/Body
 @onready var _swing: Node3D = $Visual/Swing
 @onready var _fist: Node3D = $Visual/Fist
+@onready var _nametag: Label3D = $Nametag
 
 
 func _physics_process(delta: float) -> void:
@@ -57,6 +58,11 @@ func show_punch(direction: Vector3) -> void:
 	tween.tween_property(_fist, "position:z", FIST_OUT, SWING_SECONDS / 2.0)
 	tween.tween_property(_fist, "position:z", FIST_REST, SWING_SECONDS / 2.0)
 	tween.tween_callback(_fist.hide)
+
+
+func set_nametag(text: String, shown: bool) -> void:
+	_nametag.text = text
+	_nametag.visible = shown
 
 
 func tint(color: Color) -> void:

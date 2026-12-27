@@ -57,3 +57,11 @@ mesh = SubResource("Mesh_blade")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2, 1, -0.4)
 visible = false
 mesh = SubResource("Mesh_fist")
+
+[node name="Nametag" type="Label3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.2, 0)
+visible = false
+billboard = 1
+pixel_size = 0.01
+font_size = 40
+outline_size = 10

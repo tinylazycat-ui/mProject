@@ -4,18 +4,22 @@ extends PanelContainer
 const Materials := preload("res://data/materials.gd")
 const Gear := preload("res://data/gear.gd")
 
+## Each map has its own HUD, so this carries over whether the panel was open.
+static var _open := false
+
 @onready var _list: Label = $Margin/List
 
 
 func _ready() -> void:
-	hide()
+	visible = _open
 	SaveManager.inventory_changed.connect(_refresh)
 	_refresh()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("inventory"):
-		visible = not visible
+		_open = not _open
+		visible = _open
 
 
 func _refresh() -> void:

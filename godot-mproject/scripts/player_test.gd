@@ -14,6 +14,8 @@ func _physics_process(delta: float) -> void:
 
 
 func read_direction() -> Vector3:
+	if get_viewport().gui_get_focus_owner() is LineEdit: # Typing, not walking.
+		return Vector3.ZERO
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	# Only the rig's yaw matters, so "up" stays screen-up at any pitch, including top-down.
 	return Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, camera_rig.rotation.y)

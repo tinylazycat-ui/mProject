@@ -20,6 +20,7 @@ var spawn_point := Vector3.ZERO
 var removed: Array[String] = [] # Pickups and nodes from the map scene that are gone.
 var changed := false # Set when guests on this map need to hear about a change.
 
+var _entered_frame := 0
 var _check_started := false
 var _environment: Environment
 var _day_light := []
@@ -30,6 +31,15 @@ var _day_light := []
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_SCENE_INSTANTIATED:
 		spawn_point = $PlayRig.position
+
+
+func _enter_tree() -> void:
+	_entered_frame = Engine.get_physics_frames() # Again whenever it moves to or from the background.
+
+
+## Collision can only be tested a few physics frames after the map is loaded or moved.
+func is_settled() -> bool:
+	return Engine.get_physics_frames() - _entered_frame >= 3
 
 
 func _ready() -> void:

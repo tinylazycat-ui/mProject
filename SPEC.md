@@ -129,22 +129,28 @@ Replaces the v0.4 notes above where they differ.
 - [ ] Map labels never show through the inventory or controls panels
 - [ ] Left-click, middle-drag, and Tab work in a Web export without triggering browser actions
 
-## v0.5: Local Co-Op Skeleton (127.0.0.1)
-Two to four copies of the native game on one PC, all running the same version of the project (close and reopen every copy after an update; a mismatched guest is turned away). Playing alone is unchanged and opens no network port. No GodotSteam, Tailscale, or web co-op yet.
+## v0.5: Local Co-Op Skeleton (LAN / local)
+Two to four copies of the native game on one PC or the same LAN, all running the same version of the project (close and reopen every copy after an update; a mismatched guest is turned away). Playing alone is unchanged and opens no network port. No GodotSteam, Tailscale, or web co-op yet.
 
 - **Layers:** `net/net.gd` (autoload `Net`) runs the session and holds every RPC. `net/transport.gd` is what a transport must provide; `net/enet_transport.gd` is the ENet one. Game code never touches ENet.
-- **Connection:** binds to 127.0.0.1 only, port 28450, up to 3 guests. It refuses to listen on all interfaces.
+- **Connection:** port 28450, up to 3 guests. The Host button listens on all interfaces so PCs on the same LAN can join; `--host` listens on 127.0.0.1 only. Join connects to the IP typed in the panel (default 127.0.0.1); `--join` always uses 127.0.0.1.
+- **Game version:** `GAME_VERSION` in `net/net.gd`, shown at the bottom right with a local date and time, like "v0.5 · 12-27 07:26": when the build was exported, or when the game was started if run from the editor. Host and guest compare `GAME_VERSION` before the guest is let in, never the time. If it differs, the host never admits the guest, and both are told which versions they have. Change it for every build you share.
 - **Host decides everything:** guests send a move direction, attack, interact, or reset request. The host checks sender, NaN/inf, bounds, range, cooldown, and rate, then sends back the results. Flooding, a wrong protocol version, or never saying hello gets a guest disconnected. Guests can't message each other.
-- **Guests:** play a temporary character held by the host, and share the host's story. Their own saves are put aside untouched and come back when they leave.
-- **Reset progress:** host only. It also resets guests' characters.
-- **Knockouts in co-op:** you get back up at that map's entrance after a moment, instead of going Home.
+- **Guests:** play a character that belongs to the host's world, and share the host's story. The host keeps it in `user://guests.json` and brings it back when they rejoin; the first time, they start new. Guests never send items, only a random private ID (`user://guest_token.txt`); the host stores just its hash. Joining again with the same ID replaces the earlier connection. Their own saves are put aside untouched and come back when they leave.
+- **Reset progress:** host only. It also erases every guest's character in that world, connected or not.
+- **Knockouts:** alone or in co-op, you wake up at your checkpoint after a moment. It is saved with the character, starts as Home, and is set when you take a portal out of a safe map (danger level 1). Beds can set it too once they exist.
+- **Inventory panel:** stays open or closed when you change maps.
+- **Colors:** the host gives each player a session slot, and the slot sets the color on every screen: host blue, then orange, green, and purple. A guest gets the lowest free slot, so their color can change when they rejoin.
+- **Names:** set in the controls panel before hosting or joining, 16 characters at most. Left blank, you are "Player" and your slot number. The host cleans every name and sends the list of slots and names to all guests.
+- **Name tags:** a "Name tags" switch in the controls panel shows names above all characters on your screen only. Off by default. The name and switch are kept in `user://settings.json`, which Reset progress leaves alone.
 - **Night check in co-op:** everyone standing in Wild eats one cooked food; one fed player is enough to pass. If it fails, the next player to enter Wild starts another try.
-- **Separate travel:** a portal moves only the player who walks in, and only the host can move anyone. The host keeps running every map that has players on it, unseen if it isn't there itself. An empty map unloads and starts fresh next time. New guests start on the host's map.
+- **Separate travel:** a portal moves only the player who walks in, and only the host can move anyone. The host keeps running every map that has players on it, unseen if it isn't there itself. An empty map unloads and starts fresh next time.
+- **Rejoining:** while hosting, the host records every player's map and position with their character. A guest rejoins on the map they left, wherever the host is; first-time guests start at Home. They get their last position if it's clear, otherwise the nearest clear ground within 8 m, otherwise clear ground at that map's portal entrance. Leaving while knocked out means rejoining at the checkpoint. The host's own location is recorded but not used: the game still starts at Home.
 - **Unarmed punch:** new characters start with no weapon, and left-click punches. Punches reach 1.6 m, weapons 2.4 m, with the same cooldown. Any hit still knocks a mob out; the lower punch damage is only data until HP exists. Crafting the Short Sword equips it.
 - **Attack checks (host):** no attacks while knocked out, during the cooldown, with a bad direction, or with a non-weapon in the weapon slot.
 - **Inventories are per player,** not shared. Story progress is shared.
 
-**Known limits:** Guests can't bring or keep their own character. Guest movement isn't predicted, so it will feel delayed on a real network.
+**Known limits:** Guests can't bring their own character or take items home. The private ID is sent unencrypted, so only join hosts and networks you trust. Guest movement isn't predicted, so it will feel delayed on a real network.
 
 ### Running two copies
 Use the Host and Join buttons in the controls panel, or in PowerShell (`godot` is your Godot 4.8 executable):
@@ -152,19 +158,31 @@ Use the Host and Join buttons in the controls panel, or in PowerShell (`godot` i
 godot --path godot-mproject -- --host
 godot --path godot-mproject -- --join --profile=guest
 ```
-`--port=28451` changes the port (use it on both). `--profile=name` gives that copy its own saves. Without it, both copies share the same save files, and whichever saves last wins.
+`--port=28451` changes the port (use it on both). `--profile=name` gives that copy its own saves. Without it, both copies share the same save files, and whichever saves last wins. Each guest on one PC needs a different profile, or the second one to join takes the first one's place.
 
 ### Checklist
 - [ ] Playing alone works as before, with no Host or Join
-- [ ] Host, then Join: both see each other move (you are blue, others orange)
+- [ ] Host, then Join: both see each other move, with the same colors on both screens (host blue, first guest orange)
 - [ ] A guest's pickups, crafting, and drops go only to that guest; story progress is shared
 - [ ] A guest can kill mobs and be knocked out, and both screens agree
 - [ ] A portal moves only the player who uses it, whether host or guest; the other one can keep moving, picking things up, and fighting
 - [ ] Meeting again on either map works, and both see the same pickups and mobs
 - [ ] A new character punches, and has to get closer than with a sword; both screens show the punch
 - [ ] Crafting the Short Sword equips it (Tab), and left-click swings it. After Reset progress, you punch again
-- [ ] A new copy can join while the host is in Wild
+- [ ] A new copy can join while the host is in Wild, and starts at Home
+- [ ] A guest who leaves in Wild or at Home rejoins there in the same spot, with the host on either map, also after the host restarts
+- [ ] If someone stands on that spot, the guest appears beside them, never inside a wall, tree, or prop
+- [ ] A guest who leaves while knocked out rejoins at Home
 - [ ] A guest's Reset progress is refused; the host's resets both
 - [ ] Guest leaves: the character disappears for the host, and the guest is back Home with their own items
-- [ ] Host leaves or closes the window: the guest is sent Home with a message
+- [ ] Host leaves or closes the window: the guest is back in their own Home, offline and with their own items, and a "Host left the session" notice stays up until dismissed
+- [ ] A guest who leaves and rejoins has the same items, also after the host restarts
+- [ ] An open inventory panel stays open through a portal, for host and guest
+- [ ] Knocked out in Wild, host or guest wakes up at Home with items intact, and the other player stays where they are
+- [ ] Names and colors match on every screen, including after a portal and for someone who joins late
+- [ ] Name tags are off at first; the switch works offline and in co-op, and stays set after a portal and a restart
+- [ ] Typing a name with W, A, S, or D in it doesn't move the character
+- [ ] The version and time show at the bottom right, the time stays the same through a portal, and clicks pass through
+- [ ] Two builds with the same `GAME_VERSION` but different times can play together
+- [ ] With a different `GAME_VERSION`, Join is refused with a message naming both versions; the guest stays in their own world and the host's session carries on
 - [ ] Join with no host gives up after 5 seconds, and the game stays playable

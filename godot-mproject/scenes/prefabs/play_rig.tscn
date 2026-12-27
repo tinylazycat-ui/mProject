@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://scripts/inventory_hud.gd" id="6_inventory"]
 [ext_resource type="Script" path="res://scripts/reset_progress_hud.gd" id="7_reset"]
 [ext_resource type="Script" path="res://scripts/coop_hud.gd" id="8_coop"]
+[ext_resource type="Script" path="res://scripts/version_label.gd" id="9_version"]
 
 [sub_resource type="StyleBoxFlat" id="Style_panel"]
 bg_color = Color(0.13, 0.14, 0.16, 1)
@@ -158,8 +159,28 @@ script = ExtResource("8_coop")
 [node name="Status" type="Label" parent="HUD/Panel/Margin/Options/Coop"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
-text = "Co-op test (this PC only)"
+text = "Co-op test (LAN / local)"
 autowrap_mode = 3
+
+[node name="Nametags" type="CheckButton" parent="HUD/Panel/Margin/Options/Coop"]
+layout_mode = 2
+focus_mode = 0
+text = "Name tags"
+
+[node name="PlayerName" type="LineEdit" parent="HUD/Panel/Margin/Options/Coop"]
+layout_mode = 2
+focus_mode = 1
+theme_override_font_sizes/font_size = 12
+placeholder_text = "Your name"
+max_length = 16
+
+[node name="Address" type="LineEdit" parent="HUD/Panel/Margin/Options/Coop"]
+layout_mode = 2
+focus_mode = 1
+theme_override_font_sizes/font_size = 12
+text = "127.0.0.1"
+placeholder_text = "Host IP"
+max_length = 45
 
 [node name="Start" type="HBoxContainer" parent="HUD/Panel/Margin/Options/Coop"]
 layout_mode = 2
@@ -257,6 +278,23 @@ theme_override_constants/margin_bottom = 8
 layout_mode = 2
 size_flags_vertical = 0
 theme_override_font_sizes/font_size = 12
+
+[node name="Version" type="Label" parent="HUD"]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -12.0
+offset_top = -8.0
+offset_right = -12.0
+offset_bottom = -8.0
+grow_horizontal = 0
+grow_vertical = 0
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 1, 1, 0.6)
+theme_override_font_sizes/font_size = 12
+script = ExtResource("9_version")
 
 [connection signal="toggled" from="HUD/Panel/Margin/Options/DragOrbit" to="CameraRig" method="set_orbit_enabled"]
 [connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Snap" to="CameraRig" method="quick_snap"]

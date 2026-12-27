@@ -1,5 +1,6 @@
 extends Area3D
 ## Saves, then moves the player who walked in to another map. Others stay where they are.
+## Leaving a safe map this way makes it the player's checkpoint.
 ## Arrival point: wherever the target map places its PlayRig, so keep that clear of its portal.
 
 const Maps := preload("res://data/maps.gd")
@@ -16,6 +17,9 @@ func _ready() -> void:
 func _on_body_entered(body: Node3D) -> void:
 	if not multiplayer.is_server() or not body.is_in_group("player"):
 		return
+	var here: String = Net.map_of(self).map_id
+	if Maps.get_map(here).danger_level == 1:
+		SaveManager.set_checkpoint(here, body.peer_id)
 	SaveManager.save_all()
 	# Deferred: a map can't be removed in the middle of a physics callback.
 	_travel.call_deferred(body.peer_id)
