@@ -134,7 +134,7 @@ Two to four copies of the native game on one PC or the same LAN, all running the
 
 - **Layers:** `net/net.gd` (autoload `Net`) runs the session and holds every RPC. `net/transport.gd` is what a transport must provide; `net/enet_transport.gd` is the ENet one. Game code never touches ENet.
 - **Connection:** port 28450, up to 3 guests. The Host button listens on all interfaces so PCs on the same LAN can join; `--host` listens on 127.0.0.1 only. Join connects to the IP typed in the panel (default 127.0.0.1); `--join` always uses 127.0.0.1.
-- **Game version:** `GAME_VERSION` in `net/net.gd`, shown at the bottom right with a local date and time, like "v0.5 · 12-27 07:26": when the build was exported, or when the game was started if run from the editor. Host and guest compare `GAME_VERSION` before the guest is let in, never the time. If it differs, the host never admits the guest, and both are told which versions they have. Change it for every build you share.
+- **Game version:** `GAME_VERSION` in `net/net.gd`, shown at the bottom right. Host and guest compare it before the guest is let in. If it differs, the host never admits the guest, and both are told which versions they have. Change it for every build you share.
 - **Host decides everything:** guests send a move direction, attack, interact, or reset request. The host checks sender, NaN/inf, bounds, range, cooldown, and rate, then sends back the results. Flooding, a wrong protocol version, or never saying hello gets a guest disconnected. Guests can't message each other.
 - **Guests:** play a character that belongs to the host's world, and share the host's story. The host keeps it in `user://guests.json` and brings it back when they rejoin; the first time, they start new. Guests never send items, only a random private ID (`user://guest_token.txt`); the host stores just its hash. Joining again with the same ID replaces the earlier connection. Their own saves are put aside untouched and come back when they leave.
 - **Reset progress:** host only. It also erases every guest's character in that world, connected or not.
@@ -182,7 +182,6 @@ godot --path godot-mproject -- --join --profile=guest
 - [ ] Names and colors match on every screen, including after a portal and for someone who joins late
 - [ ] Name tags are off at first; the switch works offline and in co-op, and stays set after a portal and a restart
 - [ ] Typing a name with W, A, S, or D in it doesn't move the character
-- [ ] The version and time show at the bottom right, the time stays the same through a portal, and clicks pass through
-- [ ] Two builds with the same `GAME_VERSION` but different times can play together
+- [ ] The version shows at the bottom right, and clicks pass through it
 - [ ] With a different `GAME_VERSION`, Join is refused with a message naming both versions; the guest stays in their own world and the host's session carries on
 - [ ] Join with no host gives up after 5 seconds, and the game stays playable
