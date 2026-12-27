@@ -1,7 +1,9 @@
 extends Node
 ## Autoload "SaveManager". Keeps two separate saves:
 ## - player: skills, gems, gear, inventory. Travels with the player into other worlds.
-## - world: story and placed furniture. Belongs to whoever hosts the world.
+## - world: story, Home stash, and placed furniture. Belongs to whoever hosts the world.
+## Pockets (each character's "inventory") and the stash are separate containers: lists of
+## { id, count } that only _put and _take change.
 ## Also the one place that changes them: items, crafting, and story progress. UI only reads.
 ## The functions that change them do nothing unless this is the server (always, in single-player).
 ## In co-op the host also keeps a character per guest, which stays in the host's world: guests
@@ -9,18 +11,24 @@ extends Node
 ## and neither is written to disk.
 ## Files are plain JSON, and everything read from disk is checked before use.
 
-signal notified(text: String)
+signal notified(text: String, channel: Channel)
 signal story_changed
 signal inventory_changed
+signal stash_changed
+signal furniture_changed
 signal guest_changed(peer_id: int)
-signal guest_notified(peer_id: int, text: String)
+signal guest_notified(peer_id: int, text: String, channel: Channel)
 ## For anything outside the maps that holds run state (autoloads): clear it here.
 signal progress_reset
+
+## The tabs of the message log.
+enum Channel { GENERAL, COMBAT }
 
 const Skills := preload("res://data/skills.gd")
 const SkillGems := preload("res://data/skill_gems.gd")
 const Gear := preload("res://data/gear.gd")
 const Furniture := preload("res://data/furniture.gd")
+const Building := preload("res://data/building.gd")
 const Materials := preload("res://data/materials.gd")
 const Recipes := preload("res://data/recipes.gd")
 const Story := preload("res://data/story.gd")
@@ -30,15 +38,24 @@ const HOST_ID := 1 # Also the only player when offline.
 const VERSION := 1
 const MAX_FILE_BYTES := 1024 * 1024
 const MAX_XP := 1_000_000_000
+const MAX_UID := 1_000_000_000
 const MAX_STACKS := 200
-const MAX_STACK_COUNT := 999
+const MAX_FURNITURE := 200 # Placed, in the whole world.
+const MAX_STACK_COUNT := 999 # In the stash, and in any save file.
+const MAX_POCKET_STACK := 99 # Bigger stacks from older saves are kept, but can't grow.
+const MAX_HEALTH := 20.0
+const MAX_STAMINA := 100.0
+const MAX_FOOD := 100.0
+const HUNGRY_FOOD := 25.0 # Below this, a character is hungry.
+const XP_PER_LEVEL := 100 # Placeholder.
 const LAST_STORY_STEP := 3
+const STARTER_SKILL := "slash" # Skill gem ID. Every new character has it.
 const MAX_GUEST_SAVES := 100
 const MAX_NAME_LENGTH := 16
 const MAX_COORDINATE := 10000.0
 const GUEST_KEY_LENGTH := 64 # Hex digits, for guest tokens and their hashes.
 ## Everything that can be in the inventory.
-const ITEM_SETS := [Materials.ALL, Gear.ALL, Furniture.ALL]
+const ITEM_SETS := [Materials.ALL, Gear.ALL, Furniture.ALL, Building.ALL]
 
 var player := new_player()
 var world := new_world()
@@ -106,6 +123,7 @@ func add_guest(peer_id: int, key: String) -> void:
 		_guest_saves.erase(_guest_saves.keys()[0])
 	guests[peer_id] = character
 	_guest_keys[peer_id] = key
+	_wake_if_down(character)
 
 
 ## Their character stays in _guest_saves for next time.
@@ -153,6 +171,7 @@ func end_guest_session() -> void:
 		player = _own_saves.player
 		world = _own_saves.world
 		_own_saves = {}
+		_wake_if_down(player)
 
 
 ## On a guest: show what the host sent. Checked like a save file.
@@ -164,6 +183,8 @@ func show_host_player(data: Dictionary) -> void:
 func show_host_world(data: Dictionary) -> void:
 	world = _clean_world(data)
 	story_changed.emit()
+	stash_changed.emit()
+	furniture_changed.emit()
 
 
 ## Erases the player and world saves and starts over at Home's spawn point, as a new game.
@@ -195,13 +216,18 @@ func _reset_now() -> void:
 	Net.gather("home")
 
 
-## Short feedback for the player: shown on the HUD and printed to the console.
-func notify(text: String, peer_id := HOST_ID) -> void:
+## Short feedback for one player, on a tab of their message log.
+func notify(text: String, peer_id := HOST_ID, channel := Channel.GENERAL) -> void:
 	if peer_id != HOST_ID:
-		guest_notified.emit(peer_id, text)
+		guest_notified.emit(peer_id, text, channel)
 		return
 	print(text)
-	notified.emit(text)
+	notified.emit(text, channel)
+
+
+## Only for fighting: hits, dodges, damage taken, healing, and defeats.
+func log_combat(text: String, peer_id := HOST_ID) -> void:
+	notify(text, peer_id, Channel.COMBAT)
 
 
 func notify_all(text: String) -> void:
@@ -237,6 +263,70 @@ func last_position(peer_id := HOST_ID) -> Variant:
 	return Vector3(saved[0], saved[1], saved[2]) if saved is Array else null
 
 
+func health(peer_id := HOST_ID) -> float:
+	return _character(peer_id).health
+
+
+func stamina(peer_id := HOST_ID) -> float:
+	return _character(peer_id).stamina
+
+
+func food(peer_id := HOST_ID) -> float:
+	return _character(peer_id).food
+
+
+func is_hungry(peer_id := HOST_ID) -> bool:
+	return food(peer_id) < HUNGRY_FOOD
+
+
+## From all skill XP together. Nothing gives XP yet, so for now everyone is level 1.
+func level(peer_id := HOST_ID) -> int:
+	var xp := 0
+	for skill_xp: int in _character(peer_id).skills.values():
+		xp += skill_xp
+	return 1 + floori(float(xp) / XP_PER_LEVEL)
+
+
+## These three are only called by the server. The HUD reads the values every frame, so there is no signal.
+func change_health(amount: float, peer_id := HOST_ID) -> void:
+	_character(peer_id).health = clampf(health(peer_id) + amount, 0.0, MAX_HEALTH)
+
+
+func change_stamina(amount: float, peer_id := HOST_ID) -> void:
+	_character(peer_id).stamina = clampf(stamina(peer_id) + amount, 0.0, MAX_STAMINA)
+
+
+func change_food(amount: float, peer_id := HOST_ID) -> void:
+	_character(peer_id).food = clampf(food(peer_id) + amount, 0.0, MAX_FOOD)
+
+
+## On a guest: the host's latest values for our own character.
+func show_vitals(new_health: float, new_stamina: float, new_food: float) -> void:
+	player.health = clampf(new_health, 0.0, MAX_HEALTH)
+	player.stamina = clampf(new_stamina, 0.0, MAX_STAMINA)
+	player.food = clampf(new_food, 0.0, MAX_FOOD)
+
+
+## For a character that was left while knocked out.
+static func _wake_if_down(character: Dictionary) -> void:
+	if character.health <= 0.0:
+		character.health = MAX_HEALTH
+		character.stamina = MAX_STAMINA
+
+
+## Damage taken off every hit, from everything worn.
+func armor(peer_id := HOST_ID) -> float:
+	var total := 0.0
+	for id: String in _character(peer_id).equipped.values():
+		total += Gear.ALL[id].get("armor", 0.0)
+	return total
+
+
+## Empty if there is nothing in that tool slot.
+func tool_stats(slot: String, peer_id := HOST_ID) -> Dictionary:
+	return Gear.ALL.get(_character(peer_id).equipped.get(slot, ""), {})
+
+
 func is_armed(peer_id := HOST_ID) -> bool:
 	return _character(peer_id).equipped.get("weapon") != null
 
@@ -250,13 +340,24 @@ func attack_stats(peer_id := HOST_ID) -> Dictionary:
 	return Gear.ALL[id] if Gear.ALL.has(id) and Gear.ALL[id].slot == "weapon" else {}
 
 
-## In the inventory or equipped.
-func has_item(id: String, peer_id := HOST_ID) -> bool:
-	return item_count(id, peer_id) > 0 or id in _character(peer_id).equipped.values()
+## The right-click skill: the starter gem, with the current weapon's damage and crit chance.
+## In the same form as attack_stats(). Empty if they don't have the gem or can't attack.
+func skill_stats(peer_id := HOST_ID) -> Dictionary:
+	var weapon := attack_stats(peer_id)
+	if weapon.is_empty() or STARTER_SKILL not in _character(peer_id).gems:
+		return {}
+	var stats: Dictionary = SkillGems.ALL[STARTER_SKILL].duplicate()
+	stats.damage = weapon.damage * stats.damage_multiplier
+	stats.crit = weapon.crit
+	return stats
 
 
 func item_count(id: String, peer_id := HOST_ID) -> int:
-	for stack: Dictionary in _character(peer_id).inventory:
+	return _count(_character(peer_id).inventory, id)
+
+
+static func _count(container: Array, id: String) -> int:
+	for stack: Dictionary in container:
 		if stack.id == id:
 			return stack.count
 	return 0
@@ -264,76 +365,356 @@ func item_count(id: String, peer_id := HOST_ID) -> int:
 
 ## Not saved until the next story flag, craft, or portal. Until then, quitting loses the
 ## item, but its pickup is back too.
-func add_item(id: String, count: int, peer_id := HOST_ID) -> void:
-	if not multiplayer.is_server():
-		return
-	notify("+%d %s" % [count, item_name(id)], peer_id)
-	_stack_item(id, count, peer_id)
-
-
-func _stack_item(id: String, count: int, peer_id: int) -> void:
-	var inventory: Array = _character(peer_id).inventory
-	for stack: Dictionary in inventory:
-		if stack.id == id:
-			stack.count = mini(stack.count + count, MAX_STACK_COUNT)
-			_character_changed(peer_id)
-			return
-	inventory.append({ "id": id, "count": mini(count, MAX_STACK_COUNT) })
-	_character_changed(peer_id)
-
-
-## For anything picked up off the floor, drops included. Also completes a matching objective.
-func collect_item(id: String, count: int, peer_id := HOST_ID) -> void:
-	add_item(id, count, peer_id)
-	var flag := "gathered_" + id
-	if _is_story_flag(flag):
-		set_story_flag(flag)
-
-
-## Returns false, and removes nothing, if there aren't enough.
-func remove_item(id: String, count: int, peer_id := HOST_ID) -> bool:
+## Returns false, and adds nothing, if they don't all fit.
+func add_item(id: String, count: int, peer_id := HOST_ID) -> bool:
 	if not multiplayer.is_server():
 		return false
-	var inventory: Array = _character(peer_id).inventory
-	for stack: Dictionary in inventory:
+	if not has_room(id, count, peer_id):
+		notify("No room for more %s." % item_name(id), peer_id)
+		return false
+	_put(_character(peer_id).inventory, id, count, MAX_POCKET_STACK)
+	notify("+%d %s" % [count, item_name(id)], peer_id)
+	_character_changed(peer_id)
+	return true
+
+
+func has_room(id: String, count: int, peer_id := HOST_ID) -> bool:
+	return item_count(id, peer_id) + count <= MAX_POCKET_STACK
+
+
+## Returns how many fit.
+static func _put(container: Array, id: String, count: int, limit := MAX_STACK_COUNT) -> int:
+	for stack: Dictionary in container:
+		if stack.id == id:
+			var added := clampi(limit - stack.count, 0, count)
+			stack.count += added
+			return added
+	container.append({ "id": id, "count": mini(count, limit) })
+	return mini(count, limit)
+
+
+## Returns false, and takes nothing, if there aren't enough.
+static func _take(container: Array, id: String, count: int) -> bool:
+	for stack: Dictionary in container:
 		if stack.id == id and stack.count >= count:
 			stack.count -= count
 			if stack.count == 0:
-				inventory.erase(stack)
-			_character_changed(peer_id)
+				container.erase(stack)
 			return true
 	return false
 
 
-## Returns false, and uses nothing, if ingredients are missing.
-func craft(id: String, peer_id := HOST_ID) -> bool:
+## For anything picked up off the floor, drops included. Also completes a matching objective.
+## Returns false if it didn't fit and should stay on the floor.
+func collect_item(id: String, count: int, peer_id := HOST_ID) -> bool:
+	if not add_item(id, count, peer_id):
+		return false
+	var flag := "gathered_" + id
+	if _is_story_flag(flag):
+		set_story_flag(flag)
+	return true
+
+
+## Returns false, and removes nothing, if there aren't enough.
+func remove_item(id: String, count: int, peer_id := HOST_ID) -> bool:
+	if not multiplayer.is_server() or not _take(_character(peer_id).inventory, id, count):
+		return false
+	_character_changed(peer_id)
+	return true
+
+
+static func is_material(id: String) -> bool:
+	return Materials.ALL.has(id) and Materials.ALL[id].type == "material"
+
+
+static func count_materials(container: Array) -> int:
+	var total := 0
+	for stack: Dictionary in container:
+		if is_material(stack.id):
+			total += stack.count
+	return total
+
+
+## Between a player's own pockets and the chest at Home, which everyone in this world shares.
+## Food and gear stay in pockets. An empty ID means every material, and count is the most to move
+## of each. Whatever doesn't fit stays where it was. If either side can't be saved, everything
+## is put back, so the two files can't end up with the same items.
+func move_materials(storing: bool, id: String, count: int, peer_id := HOST_ID) -> void:
 	if not multiplayer.is_server():
+		return
+	var pockets: Array = _character(peer_id).inventory
+	var stash: Array = world.stash
+	var before := _backup(peer_id)
+	var from := pockets if storing else stash
+	var to := stash if storing else pockets
+	var limit := MAX_STACK_COUNT if storing else MAX_POCKET_STACK
+	var wanted := 0
+	var moved := 0
+	for stack: Dictionary in from.duplicate():
+		var stack_id: String = stack.id
+		if is_material(stack_id) and (id.is_empty() or id == stack_id):
+			var asked := mini(count, stack.count)
+			var added := _put(to, stack_id, asked, limit)
+			_take(from, stack_id, added)
+			wanted += asked
+			moved += added
+	if wanted == 0:
+		notify("Nothing to store, and the stash is empty." if id.is_empty() else "There is no %s to move." % item_name(id), peer_id)
+		return
+	if moved == 0:
+		notify("The stash is full." if storing else "Your pockets are full.", peer_id)
+		return
+	if not _commit(peer_id, before, not storing):
+		return
+	var text := ("Stored %d %s." if storing else "Took %d %s.") % [moved, "materials" if id.is_empty() else item_name(id)]
+	notify(text if moved == wanted else text + " No room for the rest.", peer_id)
+	_character_changed(peer_id)
+	stash_changed.emit()
+
+
+## Take this before changing one character, the world, or both, then call _commit().
+func _backup(peer_id: int) -> Array:
+	return [_character(peer_id).duplicate(true), world.duplicate(true)]
+
+
+## Saves the character and the world as one step. If either can't be written, both go back to how
+## they were, and this returns false. "world_first" says which side lost items: that one is
+## written first, so a crash in between can lose them but never double them.
+func _commit(peer_id: int, before: Array, world_first := false) -> bool:
+	var saved := _write(_world_path, world) and _write_pockets(peer_id) if world_first \
+			else _write_pockets(peer_id) and _write(_world_path, world)
+	if not saved:
+		_character(peer_id).assign(before[0])
+		world.assign(before[1])
+		_write_pockets(peer_id)
+		_write(_world_path, world)
+		notify("Could not save, so nothing was changed.", peer_id)
+	return saved
+
+
+func _write_pockets(peer_id: int) -> bool:
+	return _write(_player_path, player) if peer_id == HOST_ID else _write_guests()
+
+
+## Recycles one, for part of its materials. Only from pockets, so nothing worn is lost by mistake.
+func recycle_item(id: String, peer_id := HOST_ID) -> void:
+	var parts: Dictionary = Recipes.salvage(id)
+	if not multiplayer.is_server() or parts.is_empty():
+		return
+	for part: String in parts:
+		if not has_room(part, parts[part], peer_id):
+			notify("No room for more %s." % item_name(part), peer_id)
+			return
+	var before := _backup(peer_id)
+	var pockets: Array = _character(peer_id).inventory
+	if not _take(pockets, id, 1):
+		notify("You have no %s to recycle." % item_name(id), peer_id)
+		return
+	for part: String in parts:
+		_put(pockets, part, parts[part], MAX_POCKET_STACK)
+	if not _commit(peer_id, before):
+		return
+	notify("Recycled %s into %s." % [item_name(id), parts_text(parts)], peer_id)
+	_character_changed(peer_id)
+
+
+## Gone for good. The trash can's panel asks first.
+func trash_item(id: String, peer_id := HOST_ID) -> void:
+	if not multiplayer.is_server():
+		return
+	var count := item_count(id, peer_id)
+	var before := _backup(peer_id)
+	if count == 0 or not _take(_character(peer_id).inventory, id, count):
+		notify("You have no %s to delete." % item_name(id), peer_id)
+	elif _commit(peer_id, before):
+		notify("Deleted %d %s." % [count, item_name(id)], peer_id)
+		_character_changed(peer_id)
+
+
+## Furniture and building pieces. Empty if it is something else.
+static func placeable(id: String) -> Dictionary:
+	return Furniture.ALL.get(id, Building.ALL.get(id, {}))
+
+
+## From pockets into the world. Net picks the spot and checks that it is free.
+func place_furniture(id: String, map_id: String, position: Vector3, yaw: float, peer_id := HOST_ID) -> void:
+	if not multiplayer.is_server() or placeable(id).is_empty():
+		return
+	if world.furniture.size() >= MAX_FURNITURE:
+		notify("There is too much furniture already.", peer_id)
+		return
+	var before := _backup(peer_id)
+	if not _take(_character(peer_id).inventory, id, 1):
+		notify("You have no %s to place." % item_name(id), peer_id)
+		return
+	var uid := 1
+	for piece: Dictionary in world.furniture:
+		uid = maxi(uid, piece.uid + 1)
+	world.furniture.append({ "uid": uid, "id": id, "map": map_id, "pos": [position.x, position.y, position.z], "yaw": yaw })
+	if _commit(peer_id, before):
+		notify("%s placed." % item_name(id), peer_id)
+		_character_changed(peer_id)
+		furniture_changed.emit()
+
+
+## Net has checked the new spot. It stays in the world the whole time, so it can't get lost.
+func move_furniture(uid: int, position: Vector3, yaw: float, peer_id := HOST_ID) -> void:
+	if not multiplayer.is_server():
+		return
+	for piece: Dictionary in world.furniture:
+		if piece.uid == uid:
+			var before := _backup(peer_id)
+			piece.pos = [position.x, position.y, position.z]
+			piece.yaw = yaw
+			if _commit(peer_id, before, true):
+				notify("%s moved." % item_name(piece.id), peer_id)
+				furniture_changed.emit()
+			return
+
+
+## Back into the pockets of whoever picks it up. Like the stash, it belongs to everyone here.
+func take_furniture(uid: int, peer_id := HOST_ID) -> void:
+	if not multiplayer.is_server():
+		return
+	for piece: Dictionary in world.furniture:
+		if piece.uid == uid:
+			if not has_room(piece.id, 1, peer_id):
+				notify("No room for more %s." % item_name(piece.id), peer_id)
+				return
+			var before := _backup(peer_id)
+			world.furniture.erase(piece)
+			_put(_character(peer_id).inventory, piece.id, 1, MAX_POCKET_STACK)
+			if _commit(peer_id, before, true):
+				notify("+1 %s" % item_name(piece.id), peer_id)
+				_character_changed(peer_id)
+				furniture_changed.emit()
+			return
+
+
+## What crafting can use: a player's own pockets, plus the stash if it is on the map they are on.
+func craft_supply(id: String, peer_id := HOST_ID) -> int:
+	return item_count(id, peer_id) + (_count(world.stash, id) if Net.is_stash_on_map(peer_id) else 0)
+
+
+## Why this can't be crafted right now, or empty if it can. The recipe list shows the same
+## answer that the host decides by.
+func craft_problem(id: String, peer_id := HOST_ID) -> String:
+	var missing: Array[String] = []
+	var ingredients: Dictionary = Recipes.ALL[id].ingredients
+	for ingredient: String in ingredients:
+		var short: int = ingredients[ingredient] - craft_supply(ingredient, peer_id)
+		if short > 0:
+			missing.append("%d %s" % [short, item_name(ingredient)])
+	if not missing.is_empty():
+		return "Missing " + ", ".join(missing)
+	return "" if has_room(id, 1, peer_id) else "No room for more"
+
+
+## Uses up the player's pockets first, then the stash. Returns false, and changes nothing but
+## telling the player why, if it can't be made.
+func craft(id: String, peer_id := HOST_ID) -> bool:
+	if not multiplayer.is_server() or not Recipes.ALL.has(id):
+		return false
+	var problem := craft_problem(id, peer_id)
+	if not problem.is_empty():
+		notify("%s: %s." % [item_name(id), problem], peer_id)
 		return false
 	var recipe: Dictionary = Recipes.ALL[id]
+	var pockets: Array = _character(peer_id).inventory
+	var before := _backup(peer_id)
 	for ingredient: String in recipe.ingredients:
-		if item_count(ingredient, peer_id) < recipe.ingredients[ingredient]:
-			return false
-	for ingredient: String in recipe.ingredients:
-		remove_item(ingredient, recipe.ingredients[ingredient], peer_id)
-	add_item(id, 1, peer_id)
-	if Gear.ALL.has(id) and Gear.ALL[id].slot == "weapon":
-		_equip_weapon(id, peer_id)
-	if not set_story_flag(recipe.story_flag):
+		var needed: int = recipe.ingredients[ingredient]
+		var carried := mini(needed, item_count(ingredient, peer_id))
+		_take(pockets, ingredient, carried)
+		_take(world.stash, ingredient, needed - carried)
+	_put(pockets, id, 1, MAX_POCKET_STACK)
+	if not _commit(peer_id, before, true):
+		return false
+	notify("Crafted %s." % item_name(id), peer_id)
+	_character_changed(peer_id)
+	stash_changed.emit()
+	if Gear.ALL.has(id) and _character(peer_id).equipped.get(Gear.ALL[id].slot) != id: # Spares stay in pockets.
+		_equip(id, peer_id)
+	if not set_story_flag(recipe.get("story_flag", "")):
 		save_all()
 	return true
 
 
-## Moves a weapon from the inventory to the weapon slot, and the old one back.
-func _equip_weapon(id: String, peer_id: int) -> void:
-	if not remove_item(id, 1, peer_id):
-		return
+func has_tool(slot: String, peer_id := HOST_ID) -> bool:
+	return _character(peer_id).equipped.has(slot) or _pocketed_gear(slot, peer_id) != ""
+
+
+## Call before gathering. Puts a carried tool in its slot if that is empty; the weapon stays
+## where it is. Returns false if the player has no such tool.
+func use_tool(slot: String, peer_id := HOST_ID) -> bool:
+	if not multiplayer.is_server() or not has_tool(slot, peer_id):
+		return false
+	if not _character(peer_id).equipped.has(slot):
+		_equip(_pocketed_gear(slot, peer_id), peer_id)
+	return true
+
+
+func _pocketed_gear(slot: String, peer_id: int) -> String:
+	for stack: Dictionary in _character(peer_id).inventory:
+		if Gear.ALL.has(stack.id) and Gear.ALL[stack.id].slot == slot:
+			return stack.id
+	return ""
+
+
+## Moves gear from the inventory to its slot, and whatever was there back. Returns false, and
+## changes nothing, if that isn't possible.
+func _equip(id: String, peer_id: int) -> bool:
+	var pockets: Array = _character(peer_id).inventory
 	var equipped: Dictionary = _character(peer_id).equipped
-	var old: Variant = equipped.get("weapon")
-	equipped["weapon"] = id
-	if old != null:
-		_stack_item(old, 1, peer_id)
+	if not multiplayer.is_server() or not Gear.ALL.has(id) or not _take(pockets, id, 1):
+		return false
+	var slot: String = Gear.ALL[id].slot
+	var old: Variant = equipped.get(slot)
+	if old != null and _put(pockets, old, 1, MAX_POCKET_STACK) == 0:
+		_put(pockets, id, 1)
+		notify("No room to put away your %s." % item_name(old), peer_id)
+		return false
+	equipped[slot] = id
 	notify("%s equipped" % item_name(id), peer_id)
 	_character_changed(peer_id)
+	return true
+
+
+func equip_item(id: String, peer_id := HOST_ID) -> void:
+	if _equip(id, peer_id):
+		save_all()
+
+
+func unequip_item(id: String, peer_id := HOST_ID) -> void:
+	var equipped: Dictionary = _character(peer_id).equipped
+	if not multiplayer.is_server() or not Gear.ALL.has(id) or equipped.get(Gear.ALL[id].slot) != id:
+		return
+	if not has_room(id, 1, peer_id):
+		notify("No room to put away your %s." % item_name(id), peer_id)
+		return
+	equipped.erase(Gear.ALL[id].slot)
+	_put(_character(peer_id).inventory, id, 1, MAX_POCKET_STACK)
+	notify("%s put away" % item_name(id), peer_id)
+	_character_changed(peer_id)
+	save_all()
+
+
+## Combat.request_eat() has the rules for when. Returns false if they have none.
+func eat_item(id: String, peer_id := HOST_ID) -> bool:
+	if not multiplayer.is_server() or not is_food(id) or not remove_item(id, 1, peer_id):
+		return false
+	change_food(Materials.ALL[id].food, peer_id)
+	var before := health(peer_id)
+	change_health(Materials.ALL[id].health, peer_id)
+	var healed := roundi(health(peer_id) - before)
+	if healed > 0:
+		log_combat("%s healed you for %d." % [item_name(id), healed], peer_id)
+	change_stamina(Materials.ALL[id].stamina, peer_id)
+	return true
+
+
+static func is_food(id: String) -> bool:
+	return Materials.ALL.has(id) and Materials.ALL[id].type == "food"
 
 
 ## Records an objective, moves the story on if its step is done, and saves.
@@ -388,12 +769,20 @@ static func item_name(id: String) -> String:
 	return id
 
 
-## For example: "Pickaxe needs 1 Wood, 2 Stone".
-static func recipe_text(id: String) -> String:
+## For example: "1 Stone, 2 Wood".
+static func parts_text(parts: Dictionary) -> String:
+	var texts: Array[String] = []
+	for id: String in parts:
+		texts.append("%d %s" % [parts[id], item_name(id)])
+	return ", ".join(texts)
+
+
+## What this machine's player can use of each ingredient, for example: "Wood 1/1, Stone 0/2".
+func recipe_text(id: String) -> String:
 	var parts: Array[String] = []
 	for ingredient: String in Recipes.ALL[id].ingredients:
-		parts.append("%d %s" % [Recipes.ALL[id].ingredients[ingredient], item_name(ingredient)])
-	return "%s needs %s" % [item_name(id), ", ".join(parts)]
+		parts.append("%s %d/%d" % [item_name(ingredient), craft_supply(ingredient), Recipes.ALL[id].ingredients[ingredient]])
+	return ", ".join(parts)
 
 
 static func new_player() -> Dictionary:
@@ -403,6 +792,9 @@ static func new_player() -> Dictionary:
 		"gems": ["slash"], # Owned gem IDs.
 		"equipped": {}, # Slot -> gear ID. No weapon means bare fists.
 		"inventory": [{ "id": "wooden_chair", "count": 1 }], # Materials, food, unequipped gear, unplaced furniture.
+		"health": MAX_HEALTH,
+		"stamina": MAX_STAMINA,
+		"food": MAX_FOOD,
 		"checkpoint": "home", # Map ID.
 		"map_id": "home", # Where they were last seen in co-op. Guests rejoin there.
 		"last_pos": null, # [x, y, z] on that map, or null for its entrance.
@@ -413,7 +805,8 @@ static func new_world() -> Dictionary:
 	return {
 		"version": VERSION,
 		"story": { "step": 1, "flags": [], "completed": false }, # Flag IDs are in data/story.gd.
-		"furniture": [], # Placed furniture. Always empty until placement is built.
+		"stash": [], # Materials in the chest at Home, as { id, count }.
+		"furniture": [], # Placed pieces, as { uid, id, map, pos: [x, y, z], yaw }.
 	}
 
 
@@ -438,18 +831,33 @@ static func _clean_player(raw: Dictionary) -> Dictionary:
 			if id != null and _known(id, Gear.ALL) and Gear.ALL[id].slot == slot:
 				clean.equipped[slot] = id
 	if raw.get("inventory") is Array:
-		clean.inventory = []
-		for stack: Variant in raw.inventory.slice(0, MAX_STACKS):
-			if stack is Dictionary and _known_item(stack.get("id")):
-				var count := _to_int(stack.get("count"), 0, 0, MAX_STACK_COUNT)
-				if count > 0:
-					clean.inventory.append({ "id": stack.id, "count": count })
+		clean.inventory = _clean_container(raw.inventory)
+	# Older saves, which have no stamina either, may keep tools in the pockets. In newer ones
+	# a tool is only there because the player put it away.
+	if not raw.has("stamina"):
+		for slot: String in Gear.TOOL_SLOTS:
+			if not clean.equipped.has(slot) and _take(clean.inventory, slot, 1): # The basic tools are named after their slot.
+				clean.equipped[slot] = slot
+	clean.health = _to_float(raw.get("health"), MAX_HEALTH)
+	clean.stamina = _to_float(raw.get("stamina"), MAX_STAMINA)
+	clean.food = _to_float(raw.get("food"), MAX_FOOD)
+	_wake_if_down(clean)
 	if _known(raw.get("checkpoint", "home"), Maps.ALL):
 		clean.checkpoint = raw.get("checkpoint", "home")
 	if _known(raw.get("map_id", "home"), Maps.ALL):
 		clean.map_id = raw.get("map_id", "home")
 		if _is_position(raw.get("last_pos")):
 			clean.last_pos = raw.last_pos
+	return clean
+
+
+static func _clean_container(raw: Array) -> Array:
+	var clean := []
+	for stack: Variant in raw.slice(0, MAX_STACKS):
+		if stack is Dictionary and _known_item(stack.get("id")):
+			var count := _to_int(stack.get("count"), 0, 0, MAX_STACK_COUNT)
+			if count > 0:
+				_put(clean, stack.id, count)
 	return clean
 
 
@@ -483,7 +891,10 @@ static func clean_name(text: String) -> String:
 
 static func _clean_world(raw: Dictionary) -> Dictionary:
 	var clean := new_world()
-	# "furniture" is not read back yet: add its checks here together with placement.
+	if raw.get("furniture") is Array:
+		clean.furniture = _clean_furniture(raw.furniture)
+	if raw.get("stash") is Array:
+		clean.stash = _clean_container(raw.stash).filter(func(stack: Dictionary) -> bool: return is_material(stack.id))
 	if raw.get("story") is Dictionary:
 		clean.story.step = _to_int(raw.story.get("step"), 1, 1, LAST_STORY_STEP)
 		if raw.story.get("flags") is Array:
@@ -493,6 +904,25 @@ static func _clean_world(raw: Dictionary) -> Dictionary:
 						clean.story.flags.append(flag)
 		clean.story.completed = raw.story.get("completed") is bool and raw.story.completed
 	return clean
+
+
+static func _clean_furniture(raw: Array) -> Array:
+	var clean := []
+	var uids := {}
+	for piece: Variant in raw.slice(0, MAX_FURNITURE):
+		if not piece is Dictionary or not piece.get("id") is String or placeable(piece.id).is_empty():
+			continue
+		var uid := _to_int(piece.get("uid"), 0, 0, MAX_UID)
+		var yaw: Variant = piece.get("yaw")
+		if uid > 0 and not uids.has(uid) and _known(piece.get("map"), Maps.ALL) and _is_position(piece.get("pos")) \
+				and (yaw is float or yaw is int) and is_finite(yaw):
+			uids[uid] = true
+			clean.append({ "uid": uid, "id": piece.id, "map": piece.map, "pos": piece.pos, "yaw": wrapf(yaw, -PI, PI) })
+	return clean
+
+
+static func is_item(id: String) -> bool:
+	return ITEM_SETS.any(func(items: Dictionary) -> bool: return items.has(id))
 
 
 static func _known_item(id: Variant) -> bool:
@@ -515,6 +945,13 @@ static func _to_int(value: Variant, fallback: int, low: int, high: int) -> int:
 	if (value is float or value is int) and is_finite(value):
 		return int(clampf(value, low, high))
 	return fallback
+
+
+## From 0 to the maximum, which is also the fallback.
+static func _to_float(value: Variant, maximum: float) -> float:
+	if (value is float or value is int) and is_finite(value):
+		return clampf(value, 0.0, maximum)
+	return maximum
 
 
 ## Returns an empty Dictionary if there is no usable save.

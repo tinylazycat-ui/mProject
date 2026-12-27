@@ -82,10 +82,24 @@ color = Color(0.95, 0.45, 0.1, 1)
 
 [node name="Workbench" parent="." instance=ExtResource("5_station")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0, 3)
-recipes = Array[String](["pickaxe", "short_sword", "axe"])
+recipes = Array[String](["pickaxe", "short_sword", "axe", "cloth_tunic", "fiber_bedroll", "trash_can"])
 prompt = "Craft"
 size = Vector3(1.8, 0.9, 0.9)
 color = Color(0.6, 0.4, 0.22, 1)
+
+[node name="Stash" parent="." instance=ExtResource("5_station")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0, -1)
+kind = "stash"
+prompt = "Stash"
+size = Vector3(1.2, 0.8, 0.8)
+color = Color(0.5, 0.36, 0.5, 1)
+
+[node name="Recycler" parent="." instance=ExtResource("5_station")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.5, 0, 4.5)
+kind = "recycle"
+prompt = "Recycler"
+size = Vector3(1.1, 1.1, 0.9)
+color = Color(0.3, 0.55, 0.5, 1)
 
 [node name="Pickups" type="Node3D" parent="."]
 

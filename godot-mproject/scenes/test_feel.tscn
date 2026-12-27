@@ -188,7 +188,7 @@ layout_mode = 2
 layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
-text = "Snap (C)"
+text = "Snap (V)"
 
 [node name="Reset" type="Button" parent="HUD/Panel/Margin/Options/Actions"]
 layout_mode = 2

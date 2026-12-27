@@ -1,31 +1,37 @@
-extends PanelContainer
-## Pickup and event log. Newest line at the bottom; hides after a quiet spell.
+extends TabContainer
+## Scrollable messages, one tab per SaveManager.Channel, in the same order.
 
-const MAX_LINES := 8
+const MAX_LINES := 100
 
-var _lines: Array[String] = []
+## Each map has its own HUD, so these carry over.
+static var _history := [[], []]
+static var _open_tab := 0
 
-@onready var _label: Label = $Margin/Log
-@onready var _hide_timer: Timer = $HideTimer
+@onready var _logs: Array = [$General, $"Combat Log"]
 
 
 func _ready() -> void:
+	for channel in _logs.size():
+		for i: int in _history[channel].size():
+			_add_line(channel, i)
+	current_tab = _open_tab
+	tab_changed.connect(func(tab: int) -> void: _open_tab = tab)
 	SaveManager.notified.connect(_on_notified)
-	_hide_timer.timeout.connect(_clear)
-	_clear()
 
 
-func _on_notified(text: String) -> void:
+func _on_notified(text: String, channel: int) -> void:
 	if not is_inside_tree(): # The map is being swapped out.
 		return
-	_lines.append(text)
-	if _lines.size() > MAX_LINES:
-		_lines.pop_front()
-	_label.text = "\n".join(_lines)
-	show()
-	_hide_timer.start()
+	var lines: Array = _history[channel]
+	lines.append(text)
+	_add_line(channel, lines.size() - 1)
+	if lines.size() > MAX_LINES:
+		lines.pop_front()
+		_logs[channel].remove_paragraph(0)
 
 
-func _clear() -> void:
-	_lines.clear()
-	hide()
+## add_text() shows it as it is: names and items can't add formatting.
+func _add_line(channel: int, index: int) -> void:
+	if index > 0:
+		_logs[channel].newline()
+	_logs[channel].add_text(_history[channel][index])

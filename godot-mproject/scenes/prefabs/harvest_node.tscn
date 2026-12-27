@@ -20,5 +20,5 @@ use_collision = true
 billboard = 1
 no_depth_test = true
 pixel_size = 0.01
-font_size = 48
-outline_size = 14
+font_size = 32
+outline_size = 10

@@ -9,9 +9,34 @@
 [ext_resource type="Script" path="res://scripts/reset_progress_hud.gd" id="7_reset"]
 [ext_resource type="Script" path="res://scripts/coop_hud.gd" id="8_coop"]
 [ext_resource type="Script" path="res://scripts/version_label.gd" id="9_version"]
+[ext_resource type="Script" path="res://scripts/vitals_hud.gd" id="10_vitals"]
+[ext_resource type="Script" path="res://scripts/station_hud.gd" id="11_station"]
+[ext_resource type="Script" path="res://scripts/character_hud.gd" id="12_character"]
+[ext_resource type="Script" path="res://scripts/placement.gd" id="13_placement"]
 
 [sub_resource type="StyleBoxFlat" id="Style_panel"]
 bg_color = Color(0.13, 0.14, 0.16, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
+
+[sub_resource type="StyleBoxFlat" id="Style_health"]
+bg_color = Color(0.7, 0.22, 0.22, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
+
+[sub_resource type="StyleBoxFlat" id="Style_stamina"]
+bg_color = Color(0.3, 0.55, 0.25, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
+
+[sub_resource type="StyleBoxFlat" id="Style_food"]
+bg_color = Color(0.72, 0.48, 0.15, 1)
 corner_radius_top_left = 3
 corner_radius_top_right = 3
 corner_radius_bottom_right = 3
@@ -70,7 +95,7 @@ layout_mode = 2
 layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
-text = "Snap (C)"
+text = "Snap (V)"
 
 [node name="Reset" type="Button" parent="HUD/Panel/Margin/Options/Actions"]
 layout_mode = 2
@@ -82,9 +107,13 @@ text = "Reset (R)"
 layout_mode = 2
 theme_override_font_sizes/font_size = 12
 text = "WASD / arrows: move
-Left-click: attack
-F: use
+Left-click: attack (hold)
+Right-click: skill (hold)
+Space: roll
+F: use, G: pick up
+M: move furniture
 Tab: inventory
+C: character
 Q / E: rotate 45°
 Middle-drag: orbit
 Wheel: zoom"
@@ -223,35 +252,110 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 14
 autowrap_mode = 3
 
-[node name="LogPanel" type="PanelContainer" parent="HUD"]
+[node name="LogPanel" type="TabContainer" parent="HUD"]
 anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 12.0
-offset_top = -12.0
+offset_top = -172.0
 offset_right = 300.0
 offset_bottom = -12.0
 grow_vertical = 0
-mouse_filter = 2
+theme_override_font_sizes/font_size = 12
+theme_override_styles/panel = SubResource("Style_panel")
+tab_focus_mode = 0
+current_tab = 0
 script = ExtResource("4_log")
 
-[node name="Margin" type="MarginContainer" parent="HUD/LogPanel"]
+[node name="General" type="RichTextLabel" parent="HUD/LogPanel"]
+layout_mode = 2
+focus_mode = 0
+theme_override_colors/default_color = Color(1, 0.85, 0.5, 1)
+theme_override_font_sizes/normal_font_size = 13
+scroll_following = true
+
+[node name="Combat Log" type="RichTextLabel" parent="HUD/LogPanel"]
+visible = false
+layout_mode = 2
+focus_mode = 0
+theme_override_font_sizes/normal_font_size = 13
+scroll_following = true
+
+[node name="Vitals" type="VBoxContainer" parent="HUD"]
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -120.0
+offset_top = -74.0
+offset_right = 120.0
+offset_bottom = -12.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+theme_override_constants/separation = 4
+script = ExtResource("10_vitals")
+
+[node name="Health" type="ProgressBar" parent="HUD/Vitals"]
+custom_minimum_size = Vector2(240, 18)
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/margin_left = 8
-theme_override_constants/margin_top = 8
-theme_override_constants/margin_right = 8
-theme_override_constants/margin_bottom = 8
+theme_override_styles/background = SubResource("Style_panel")
+theme_override_styles/fill = SubResource("Style_health")
+step = 0.01
+show_percentage = false
 
-[node name="Log" type="Label" parent="HUD/LogPanel/Margin"]
+[node name="Text" type="Label" parent="HUD/Vitals/Health"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 11
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Stamina" type="ProgressBar" parent="HUD/Vitals"]
+custom_minimum_size = Vector2(240, 18)
 layout_mode = 2
-theme_override_colors/font_color = Color(1, 0.85, 0.5, 1)
-theme_override_font_sizes/font_size = 13
-autowrap_mode = 3
+mouse_filter = 2
+theme_override_styles/background = SubResource("Style_panel")
+theme_override_styles/fill = SubResource("Style_stamina")
+step = 0.01
+show_percentage = false
 
-[node name="HideTimer" type="Timer" parent="HUD/LogPanel"]
-wait_time = 6.0
-one_shot = true
+[node name="Text" type="Label" parent="HUD/Vitals/Stamina"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 11
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Food" type="ProgressBar" parent="HUD/Vitals"]
+custom_minimum_size = Vector2(240, 18)
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/background = SubResource("Style_panel")
+theme_override_styles/fill = SubResource("Style_food")
+step = 0.01
+show_percentage = false
+
+[node name="Text" type="Label" parent="HUD/Vitals/Food"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 11
+horizontal_alignment = 1
+vertical_alignment = 1
 
 [node name="InventoryPanel" type="PanelContainer" parent="HUD"]
 visible = false
@@ -262,7 +366,6 @@ offset_left = -373.0
 offset_top = 12.0
 offset_right = -200.0
 grow_horizontal = 0
-mouse_filter = 2
 theme_override_styles/panel = SubResource("Style_panel")
 script = ExtResource("6_inventory")
 
@@ -274,9 +377,52 @@ theme_override_constants/margin_top = 8
 theme_override_constants/margin_right = 8
 theme_override_constants/margin_bottom = 8
 
-[node name="List" type="Label" parent="HUD/InventoryPanel/Margin"]
+[node name="Rows" type="VBoxContainer" parent="HUD/InventoryPanel/Margin"]
 layout_mode = 2
-size_flags_vertical = 0
+theme_override_constants/separation = 0
+
+[node name="StationPanel" type="PanelContainer" parent="HUD"]
+visible = false
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -660.0
+offset_top = 12.0
+offset_right = -385.0
+grow_horizontal = 0
+theme_override_styles/panel = SubResource("Style_panel")
+script = ExtResource("11_station")
+
+[node name="Margin" type="MarginContainer" parent="HUD/StationPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="Rows" type="VBoxContainer" parent="HUD/StationPanel/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="CharacterPanel" type="PanelContainer" parent="HUD"]
+visible = false
+offset_left = 312.0
+offset_top = 12.0
+offset_right = 480.0
+theme_override_styles/panel = SubResource("Style_panel")
+script = ExtResource("12_character")
+
+[node name="Margin" type="MarginContainer" parent="HUD/CharacterPanel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 8
+
+[node name="Text" type="Label" parent="HUD/CharacterPanel/Margin"]
+layout_mode = 2
 theme_override_font_sizes/font_size = 12
 
 [node name="Version" type="Label" parent="HUD"]
@@ -295,6 +441,20 @@ mouse_filter = 2
 theme_override_colors/font_color = Color(1, 1, 1, 0.6)
 theme_override_font_sizes/font_size = 12
 script = ExtResource("9_version")
+
+[node name="Placement" type="Node3D" parent="."]
+physics_interpolation_mode = 2
+script = ExtResource("13_placement")
+
+[node name="Ghost" type="MeshInstance3D" parent="Placement"]
+cast_shadow = 0
+
+[node name="Hint" type="Label3D" parent="Placement"]
+billboard = 1
+no_depth_test = true
+pixel_size = 0.01
+font_size = 32
+outline_size = 10
 
 [connection signal="toggled" from="HUD/Panel/Margin/Options/DragOrbit" to="CameraRig" method="set_orbit_enabled"]
 [connection signal="pressed" from="HUD/Panel/Margin/Options/Actions/Snap" to="CameraRig" method="quick_snap"]

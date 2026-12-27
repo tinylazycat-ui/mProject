@@ -15,20 +15,25 @@ extends Node
 signal session_changed
 
 enum State { OFFLINE, HOSTING, JOINING, JOINED }
+enum AttackAction { NONE, PRIMARY, SKILL }
+## What the item panels can ask for.
+enum ItemAction { EQUIP, UNEQUIP, EAT, STORE, TAKE, CRAFT, RECYCLE, TRASH }
 
 const Maps := preload("res://data/maps.gd")
 const Mobs := preload("res://data/mobs.gd")
 const Materials := preload("res://data/materials.gd")
 const Interactable := preload("res://scripts/interactable.gd")
 const Portal := preload("res://scripts/portal.gd")
+const HarvestNode := preload("res://scripts/harvest_node.gd")
+const FurniturePiece := preload("res://scripts/furniture.gd")
 const PLAYER_SCENE := preload("res://scenes/prefabs/player.tscn")
 const PLAY_RIG_SCENE := preload("res://scenes/prefabs/play_rig.tscn")
 
 ## Shown on the HUD and compared before anyone can join. Change it for every build you share.
-const GAME_VERSION := "v0.5"
+const GAME_VERSION := "v0.6.5"
 const HOST_ID := 1
 ## Bump when RPCs change. Mismatched guests are turned away.
-const PROTOCOL := 4
+const PROTOCOL := 10
 const LOCAL_ADDRESS := "127.0.0.1"
 ## Lets other PCs on the LAN connect. Only used when asked for; hosting is local by default.
 const ALL_INTERFACES := "*"
@@ -43,6 +48,7 @@ const MAX_ACTIONS_PER_SECOND := 15
 ## Going this many times over a limit is flooding, and gets the guest disconnected.
 const FLOOD_FACTOR := 10
 const MAX_PATH_LENGTH := 64
+const MAX_ID_LENGTH := 32
 const SNAPSHOT_SECONDS := 1.0 / 30.0
 const GUEST_SMOOTHING := 20.0
 ## Farther than this is a teleport (respawn), so don't glide there.
@@ -51,6 +57,21 @@ const SNAP_DISTANCE := 3.0
 const SEARCH_RADIUS := 8.0
 const SEARCH_STEP := 0.5
 const SEARCH_DIRECTIONS := 12
+## Longest pause a swing can have, in seconds.
+const MAX_HIT_STOP := 0.2
+const TOOL_HIT_STOP := 0.06
+const TOOL_REACH := 2.4
+const TOOL_ARC := 60.0
+## Limits for showing a swing on a guest.
+const MAX_REACH := 10.0
+const MAX_ARC := 180.0
+## Furniture must stay this far from where players arrive, and turns in steps of this angle.
+const ENTRANCE_CLEARANCE := 1.5
+const FURNITURE_YAW_STEP := PI / 4.0
+## How far from the player furniture can be put, and how much more the host accepts, because a
+## guest sees themselves slightly behind.
+const PLACE_REACH := 4.0
+const PLACE_TOLERANCE := 0.75
 ## By session slot: the host is slot 0, and each guest gets the lowest free one.
 const SLOT_COLORS: Array[Color] = [
 	Color(0.25, 0.5, 0.85), # Blue
@@ -71,6 +92,8 @@ var _map: Node3D = null # The map this machine's own player is on. Null while it
 var _map_id := "home"
 var _maps := {} # Server only: map ID -> every loaded map, including the one above.
 var _map_serial := -1 # Guest only: which of the host's _load_map calls we are on.
+var _held_direction := Vector3.ZERO # Guest only: see hold_attack().
+var _held_action: int = AttackAction.NONE
 var _snapshot_timer := 0.0
 var _targets := {} # Guest only: node -> latest [position, yaw] from the host.
 
@@ -89,6 +112,8 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(_end_session.bind("Could not join."), CONNECT_DEFERRED)
 	multiplayer.server_disconnected.connect(_on_host_lost, CONNECT_DEFERRED)
 	SaveManager.story_changed.connect(_send_world)
+	SaveManager.stash_changed.connect(_send_world)
+	SaveManager.furniture_changed.connect(_send_world)
 	SaveManager.guest_changed.connect(_send_guest)
 	SaveManager.guest_notified.connect(_send_notice)
 	_reset_roster()
@@ -295,6 +320,11 @@ func _roster_entry(slot: int, wanted_name: String) -> Array:
 	return [slot, "Player %d" % (slot + 1) if cleaned.is_empty() else cleaned]
 
 
+func local_name() -> String:
+	var entry: Array = roster.get(multiplayer.get_unique_id(), [])
+	return entry[1] if not entry.is_empty() else _roster_entry(0, SaveManager.settings.name)[1]
+
+
 func _free_slot() -> int:
 	var taken := roster.values().map(func(entry: Array) -> int: return entry[0])
 	var slot := 1
@@ -326,6 +356,8 @@ func _on_peer_connected(peer_id: int) -> void:
 			"map_loaded": false,
 			"direction": Vector3.ZERO,
 			"direction_ms": 0,
+			"aim": Vector3.ZERO, # As old as the direction.
+			"action": AttackAction.NONE,
 			"rates": {}, # Message kind -> [second, count].
 		}
 
@@ -339,6 +371,7 @@ func _drop_peer(peer_id: int) -> void:
 	_remove_avatar(peer_id)
 	_unload_if_empty(map_id)
 	SaveManager.remove_guest(peer_id)
+	Combat.forget_peer(peer_id)
 	roster.erase(peer_id)
 	if welcomed:
 		_send_roster()
@@ -384,24 +417,41 @@ func _arrival_position(map: Node3D, peer_id: int) -> Vector3:
 
 ## True if a character fits here: on the ground, touching nothing solid, and not in a portal.
 func _is_clear(map: Node3D, spot: Vector3) -> bool:
-	var space := map.get_world_3d().direct_space_state
-	# From high above, because the overlap test below can't tell when it is deep inside a big
-	# prop: those are hollow to the physics engine. This hits their top instead of the ground.
-	var ray := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 20.0, spot + Vector3.DOWN)
-	var ground := space.intersect_ray(ray)
-	if ground.is_empty() or absf(ground.position.y - spot.y) > 0.3:
+	var ground: Variant = _ground_below(map, spot)
+	if ground == null:
 		return false
 	var body := CapsuleShape3D.new() # Like player.tscn's, but slimmer, so standing against a wall is fine.
 	body.radius = 0.38
 	body.height = 1.8
+	return not _is_blocked(map, body, Transform3D(Basis.IDENTITY, ground + Vector3.UP * 1.0)) # Just off the ground.
+
+
+## The point on the ground at a spot, or null if something else than "ignored" is standing there.
+func _ground_below(map: Node3D, spot: Vector3, ignored: Node = null) -> Variant:
+	# From high above, because _is_blocked() can't tell when it is deep inside a big
+	# prop: those are hollow to the physics engine. This hits their top instead of the ground.
+	var ray := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 20.0, spot + Vector3.DOWN)
+	var ground := map.get_world_3d().direct_space_state.intersect_ray(ray)
+	if ignored != null and not ground.is_empty() and ignored.is_ancestor_of(ground.collider):
+		ray.exclude = [ground.rid]
+		ground = map.get_world_3d().direct_space_state.intersect_ray(ray)
+	if ground.is_empty() or absf(ground.position.y - spot.y) > 0.3:
+		return null
+	return ground.position
+
+
+## True if the shape touches anything solid but "ignored", or a portal.
+func _is_blocked(map: Node3D, shape: Shape3D, where: Transform3D, ignored: Node = null) -> bool:
 	var query := PhysicsShapeQueryParameters3D.new()
-	query.shape = body
-	query.transform.origin = ground.position + Vector3.UP * 1.0 # Just off the ground.
+	query.shape = shape
+	query.transform = where
 	query.collide_with_areas = true
-	for hit in space.intersect_shape(query):
+	for hit in map.get_world_3d().direct_space_state.intersect_shape(query):
+		if ignored != null and ignored.is_ancestor_of(hit.collider):
+			continue
 		if not hit.collider is Area3D or hit.collider is Portal:
-			return false
-	return true
+			return true
+	return false
 
 
 func _add_avatar(map: Node3D, peer_id: int, position: Vector3) -> void:
@@ -588,11 +638,26 @@ func spawn_position(peer_id: int) -> Vector3:
 	return map.spawn_point + Vector3(1.2 * (_peers.keys().find(peer_id) + 1), 0.0, 0.0)
 
 
+## This machine's own character, or null while there is none.
+func local_player() -> Node3D:
+	return players.get(multiplayer.get_unique_id())
+
+
 func is_local_player(node: Node) -> bool:
 	return players.get(multiplayer.get_unique_id()) == node
 
 
-## For pickups and harvested nodes: removes them here and for guests.
+## For harvest nodes that were used up or grew back: tells guests on that map.
+func node_changed(node: HarvestNode) -> void:
+	var map := map_of(node)
+	var path := String(map.get_path_to(node))
+	map.removed.erase(path)
+	if node.is_gone:
+		map.removed.append(path)
+	map.changed = true
+
+
+## For pickups: removes them here and for guests.
 func remove_from_map(node: Node) -> void:
 	var map := map_of(node)
 	if not node.is_in_group("drops"):
@@ -603,11 +668,41 @@ func remove_from_map(node: Node) -> void:
 #endregion
 #region Requests. Called by local input and UI; on a guest they go to the host.
 
-func request_attack(direction: Vector3) -> void:
+## Called every physics frame with what the player is holding down right now, if anything.
+func hold_attack(direction: Vector3, action: int) -> void:
 	if multiplayer.is_server():
-		_attack(HOST_ID, direction)
+		_attack(HOST_ID, direction, action)
+	else:
+		_held_direction = direction # Goes out with the next send_move().
+		_held_action = action
+
+
+func request_roll(direction: Vector3) -> void:
+	if multiplayer.is_server():
+		_roll(HOST_ID, direction)
 	elif state == State.JOINED:
-		_ask_attack.rpc_id(HOST_ID, direction)
+		_ask_roll.rpc_id(HOST_ID, direction)
+
+
+func request_place(id: String, spot: Vector3, yaw: float) -> void:
+	if multiplayer.is_server():
+		_place(HOST_ID, id, spot, yaw)
+	elif state == State.JOINED:
+		_ask_place.rpc_id(HOST_ID, id, spot, yaw)
+
+
+func request_move_piece(node: Node, spot: Vector3, yaw: float) -> void:
+	if multiplayer.is_server():
+		_move_piece(HOST_ID, node, spot, yaw)
+	elif state == State.JOINED and _map != null:
+		_ask_move_piece.rpc_id(HOST_ID, String(_map.get_path_to(node)), spot, yaw)
+
+
+func request_pick_up(node: Node) -> void:
+	if multiplayer.is_server():
+		_pick_up(HOST_ID, node)
+	elif state == State.JOINED and _map != null:
+		_ask_pick_up.rpc_id(HOST_ID, String(_map.get_path_to(node)))
 
 
 func request_interact(node: Node) -> void:
@@ -615,6 +710,14 @@ func request_interact(node: Node) -> void:
 		_interact(HOST_ID, node)
 	elif state == State.JOINED and _map != null:
 		_ask_interact.rpc_id(HOST_ID, String(_map.get_path_to(node)))
+
+
+## An ItemAction. Stores and takes move one item or the whole stack, or with an empty ID, all materials.
+func request_item(action: int, id: String, whole_stack := true) -> void:
+	if multiplayer.is_server():
+		_item_action(HOST_ID, action, id, whole_stack)
+	elif state == State.JOINED:
+		_ask_item.rpc_id(HOST_ID, action, id, whole_stack)
 
 
 func request_reset() -> void:
@@ -626,7 +729,7 @@ func request_reset() -> void:
 
 func send_move(direction: Vector3) -> void:
 	if state == State.JOINED:
-		_move.rpc_id(HOST_ID, direction)
+		_move.rpc_id(HOST_ID, direction, _held_direction, _held_action)
 
 
 ## Host only: where a guest is currently steering.
@@ -637,21 +740,175 @@ func guest_direction(peer_id: int) -> Vector3:
 	return peer.direction
 
 
-func _attack(peer_id: int, direction: Vector3) -> void:
-	if not players.has(peer_id) or not Combat.request_attack(players[peer_id], direction):
+## Tried every frame while the button is held. Combat allows it once per cooldown.
+func _attack(peer_id: int, direction: Vector3, action: int) -> void:
+	if action == AttackAction.NONE or not players.has(peer_id):
 		return
-	var armed := SaveManager.is_armed(peer_id)
-	_animate_attack(players[peer_id], direction, armed)
+	var is_skill := action == AttackAction.SKILL
+	var stats: Dictionary = SaveManager.skill_stats(peer_id) if is_skill else SaveManager.attack_stats(peer_id)
+	var hits: int = Combat.request_attack(players[peer_id], direction, stats)
+	if hits >= 0:
+		var is_punch: bool = not is_skill and not SaveManager.is_armed(peer_id)
+		_swing(peer_id, direction, is_punch, stats.reach, stats.arc, stats.hit_stop if hits > 0 else 0.0)
+
+
+func _roll(peer_id: int, direction: Vector3) -> void:
+	if not players.has(peer_id) or not Combat.request_roll(players[peer_id], direction):
+		return
+	players[peer_id].start_roll(direction)
+	players[peer_id].show_roll(direction)
 	for other_id in players_on(map_of(players[peer_id])):
 		if other_id != HOST_ID:
-			_show_attack.rpc_id(other_id, peer_id, direction, armed)
+			_show_roll.rpc_id(other_id, peer_id, direction)
 
 
-func _animate_attack(player: Node3D, direction: Vector3, armed: bool) -> void:
-	if armed:
-		player.show_swing(direction)
+## Server only: a tool swing at something that was just harvested.
+func show_tool_use(peer_id: int, node: Node3D) -> void:
+	_swing(peer_id, node.global_position - players[peer_id].global_position, false, TOOL_REACH, TOOL_ARC, TOOL_HIT_STOP)
+
+
+## Hit-stop holds only this character and their swing. The game itself never slows down,
+## because the host is running it for everyone.
+func _swing(peer_id: int, direction: Vector3, is_punch: bool, reach: float, arc: float, hit_stop: float) -> void:
+	players[peer_id].hold(hit_stop)
+	_animate_attack(players[peer_id], direction, is_punch, reach, arc, hit_stop)
+	for other_id in players_on(map_of(players[peer_id])):
+		if other_id != HOST_ID:
+			_show_attack.rpc_id(other_id, peer_id, direction, is_punch, reach, arc, hit_stop)
+
+
+func _animate_attack(player: Node3D, direction: Vector3, is_punch: bool, reach: float, arc: float, hit_stop: float) -> void:
+	if is_punch:
+		player.show_punch(direction, hit_stop)
 	else:
-		player.show_punch(direction)
+		player.show_swing(direction, reach, arc, hit_stop)
+
+
+## SaveManager checks that the player really has the item.
+func _item_action(peer_id: int, action: int, id: String, whole_stack: bool) -> void:
+	if not players.has(peer_id) or Combat.is_down(players[peer_id]):
+		return
+	match action:
+		ItemAction.EQUIP:
+			SaveManager.equip_item(id, peer_id)
+		ItemAction.UNEQUIP:
+			SaveManager.unequip_item(id, peer_id)
+		ItemAction.EAT:
+			Combat.request_eat(players[peer_id], id)
+		ItemAction.STORE, ItemAction.TAKE:
+			if _is_at_station(peer_id, "stash"):
+				var count: int = SaveManager.MAX_STACK_COUNT if whole_stack else 1
+				SaveManager.move_materials(action == ItemAction.STORE, id, count, peer_id)
+			else:
+				SaveManager.notify("Stand next to the stash at Home first.", peer_id)
+		ItemAction.CRAFT:
+			if _is_at_station(peer_id, "recipes", id):
+				SaveManager.craft(id, peer_id)
+			else:
+				SaveManager.notify("Stand next to the bonfire or workbench first.", peer_id)
+		ItemAction.RECYCLE:
+			if _is_at_station(peer_id, "recycle"):
+				SaveManager.recycle_item(id, peer_id)
+			else:
+				SaveManager.notify("Stand next to the recycler first.", peer_id)
+		ItemAction.TRASH:
+			if _is_at_station(peer_id, "trash"):
+				SaveManager.trash_item(id, peer_id)
+			else:
+				SaveManager.notify("Stand next to a trash can first.", peer_id)
+
+
+func _is_at_station(peer_id: int, kind: String, recipe := "") -> bool:
+	return get_tree().get_nodes_in_group("stations").any(func(station: Area3D) -> bool:
+		return station.kind == kind and (recipe.is_empty() or recipe in station.recipes) and station.overlaps_body(players[peer_id]))
+
+
+## Whether a player is on the same map as the stash. On a guest this is about themselves.
+func is_stash_on_map(peer_id := HOST_ID) -> bool:
+	var map := _map
+	if multiplayer.is_server():
+		if not players.has(peer_id):
+			return false
+		map = map_of(players[peer_id])
+	return map != null and get_tree().get_nodes_in_group("stations").any(func(station: Area3D) -> bool:
+		return station.kind == "stash" and map.is_ancestor_of(station))
+
+
+## Why a piece can't stand at a spot, or empty if it can. The ghost preview asks this on every
+## machine; the host asks again before it changes anything. "moving" is the piece itself when it
+## is already placed, so that it isn't in its own way.
+func placement_problem(player: Node3D, id: String, spot: Vector3, yaw: float, moving: Node3D = null) -> String:
+	var map := map_of(player)
+	var size: Vector3 = SaveManager.placeable(id).size
+	if Maps.get_map(map.map_id).danger_level > 1:
+		return "You can only place things at Home."
+	if player.global_position.distance_to(spot) > PLACE_REACH + PLACE_TOLERANCE:
+		return "That is too far away."
+	if moving != null and player.global_position.distance_to(moving.global_position) > PLACE_REACH + PLACE_TOLERANCE:
+		return "You are too far from it."
+	for i in MAX_CLIENTS + 1: # Where players arrive, see spawn_position().
+		if spot.distance_to(map.spawn_point + Vector3(1.2 * i, 0.0, 0.0)) < ENTRANCE_CLEARANCE:
+			return "Keep the entrance free."
+	for piece: Dictionary in SaveManager.world.furniture:
+		# Physics may not know yet about something placed this very moment.
+		if piece.map == map.map_id and (moving == null or piece.uid != moving.uid) \
+				and spot.distance_to(Vector3(piece.pos[0], piece.pos[1], piece.pos[2])) < 0.5:
+			return "Something is in the way."
+	var ground: Variant = _ground_below(map, spot, moving)
+	var box := BoxShape3D.new()
+	box.size = size
+	if ground == null or _is_blocked(map, box, Transform3D(Basis(Vector3.UP, yaw), ground + Vector3.UP * (size.y / 2.0 + 0.05)), moving):
+		return "Something is in the way."
+	return ""
+
+
+## Places a new piece from the player's pockets, or moves one that is already there.
+func _place(peer_id: int, id: String, spot: Vector3, yaw: float, moving: Node3D = null) -> void:
+	if not players.has(peer_id) or Combat.is_down(players[peer_id]) or SaveManager.placeable(id).is_empty() \
+			or not spot.is_finite() or not is_finite(yaw):
+		return
+	var player: Node3D = players[peer_id]
+	spot.y = player.global_position.y # Always on the ground they stand on, never on top of something.
+	yaw = wrapf(snappedf(yaw, FURNITURE_YAW_STEP), -PI, PI)
+	var problem := placement_problem(player, id, spot, yaw, moving)
+	if not problem.is_empty():
+		SaveManager.notify(problem, peer_id)
+		return
+	var ground: Vector3 = _ground_below(map_of(player), spot, moving)
+	if moving == null:
+		SaveManager.place_furniture(id, map_of(player).map_id, ground, yaw, peer_id)
+	else:
+		SaveManager.move_furniture(moving.uid, ground, yaw, peer_id)
+
+
+func _move_piece(peer_id: int, node: Node, spot: Vector3, yaw: float) -> void:
+	if node is FurniturePiece and not node.is_queued_for_deletion():
+		_place(peer_id, node.item, spot, yaw, node)
+
+
+func _pick_up(peer_id: int, node: Node) -> void:
+	if not players.has(peer_id) or Combat.is_down(players[peer_id]):
+		return
+	if node is FurniturePiece and not node.is_queued_for_deletion() and node.overlaps_body(players[peer_id]):
+		SaveManager.take_furniture(node.uid, peer_id)
+
+
+## Server only: Combat calls this for every hit on a mob or player, before a defeated mob is removed.
+func show_hit(target: Node3D, damage: float, crit: bool, defeated: bool) -> void:
+	var map := map_of(target)
+	var on_player := target.is_in_group("player")
+	if map == _map:
+		_animate_hit(target, target.global_position, damage, on_player, crit, defeated)
+	for peer_id in players_on(map):
+		if peer_id != HOST_ID:
+			_show_hit.rpc_id(peer_id, _peers[peer_id].map_serial, String(target.name), target.global_position, damage, on_player, crit, defeated)
+
+
+func _animate_hit(mob: Node, position: Vector3, damage: float, on_player: bool, crit: bool, defeated: bool) -> void:
+	if mob != null and mob.is_in_group("mobs"):
+		mob.show_hit()
+	Combat.show_burst(_map, position, defeated)
+	Combat.show_damage(_map, position, damage, on_player, crit)
 
 
 func _interact(peer_id: int, node: Node) -> void:
@@ -721,31 +978,75 @@ func _map_loaded(serial: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 1)
-func _move(direction: Vector3) -> void:
+func _move(direction: Vector3, aim: Vector3, action: int) -> void:
 	var peer_id := _sender("move", MAX_MOVES_PER_SECOND)
-	if peer_id == 0 or not direction.is_finite():
+	if peer_id == 0 or not direction.is_finite() or not aim.is_finite() or action not in AttackAction.values():
 		return
+	_peers[peer_id].aim = aim.limit_length(1.0)
+	_peers[peer_id].action = action # Used in _host_tick(). Combat checks cooldown, stamina, and reach.
 	direction.y = 0.0
 	_peers[peer_id].direction = direction.limit_length(1.0)
 	_peers[peer_id].direction_ms = Time.get_ticks_msec()
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _ask_attack(direction: Vector3) -> void:
+func _ask_interact(path: String) -> void:
 	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
-	if peer_id != 0:
-		_attack(peer_id, direction) # Combat checks the direction, cooldown, and reach.
+	var node := _node_for(peer_id, path)
+	if node != null:
+		_interact(peer_id, node)
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _ask_interact(path: String) -> void:
+func _ask_pick_up(path: String) -> void:
 	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	var node := _node_for(peer_id, path)
+	if node != null:
+		_pick_up(peer_id, node)
+
+
+## _place() checks the numbers, the distance, and the spot.
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_place(id: String, spot: Vector3, yaw: float) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id != 0 and id.length() <= MAX_ID_LENGTH:
+		_place(peer_id, id, spot, yaw)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_move_piece(path: String, spot: Vector3, yaw: float) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	var node := _node_for(peer_id, path)
+	if node != null:
+		_move_piece(peer_id, node, spot, yaw)
+
+
+## A node on the sender's own map, or null.
+func _node_for(peer_id: int, path: String) -> Node:
 	if peer_id == 0 or path.length() > MAX_PATH_LENGTH:
-		return
+		return null
 	var map := map_of(players[peer_id])
 	var node := map.get_node_or_null(path)
-	if node != null and map.is_ancestor_of(node):
-		_interact(peer_id, node)
+	return node if node != null and map.is_ancestor_of(node) else null
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_roll(direction: Vector3) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id != 0:
+		_roll(peer_id, direction) # Combat checks the direction and that no roll is going on.
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _ask_item(action: int, id: String, whole_stack: bool) -> void:
+	var peer_id := _sender("action", MAX_ACTIONS_PER_SECOND)
+	if peer_id != 0 and id.length() <= MAX_ID_LENGTH and _is_item_request(action, id):
+		_item_action(peer_id, action, id, whole_stack)
+
+
+## Only storing and taking work without an ID.
+func _is_item_request(action: int, id: String) -> bool:
+	return SaveManager.is_item(id) or (id.is_empty() and action in [ItemAction.STORE, ItemAction.TAKE])
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -772,9 +1073,9 @@ func _send_guest(peer_id: int) -> void:
 	_show_player.rpc_id(peer_id, SaveManager.guests[peer_id])
 
 
-func _send_notice(peer_id: int, text: String) -> void:
+func _send_notice(peer_id: int, text: String, channel: int) -> void:
 	if SaveManager.guests.has(peer_id):
-		_show_notice.rpc_id(peer_id, text)
+		_show_notice.rpc_id(peer_id, text, channel)
 
 
 func _send_map_state(map: Node3D, peer_id: int) -> void:
@@ -792,11 +1093,12 @@ func _send_snapshot(map: Node3D) -> void:
 	var player_states := {}
 	for peer_id in here:
 		var player: Node3D = players[peer_id]
-		player_states[peer_id] = [player.global_position, player.get_yaw(), Combat.is_down(player)]
+		player_states[peer_id] = [player.global_position, player.get_yaw(), Combat.is_down(player),
+				SaveManager.health(peer_id), SaveManager.stamina(peer_id), SaveManager.food(peer_id)]
 	var mob_states := {}
 	for mob: Node3D in get_tree().get_nodes_in_group("mobs"):
 		if mob.get_parent() == map:
-			mob_states[String(mob.name)] = [mob.global_position, mob.rotation.y, mob.type, mob.is_winding_up()]
+			mob_states[String(mob.name)] = [mob.global_position, mob.rotation.y, mob.type, mob.is_winding_up(), mob.hp]
 	for peer_id in here:
 		if peer_id != HOST_ID:
 			_show_snapshot.rpc_id(peer_id, _peers[peer_id].map_serial, player_states, mob_states)
@@ -838,14 +1140,29 @@ func _show_player(player: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _show_notice(text: String) -> void:
-	SaveManager.notify(text.left(200))
+func _show_notice(text: String, channel: int) -> void:
+	if channel in SaveManager.Channel.values():
+		SaveManager.notify(text.left(200), HOST_ID, channel)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _show_attack(peer_id: int, direction: Vector3, armed: bool) -> void:
+func _show_attack(peer_id: int, direction: Vector3, is_punch: bool, reach: float, arc: float, hit_stop: float) -> void:
+	if players.has(peer_id) and direction.is_finite() and is_finite(reach) and is_finite(arc) and is_finite(hit_stop):
+		_animate_attack(players[peer_id], direction, is_punch, clampf(reach, 1.0, MAX_REACH), clampf(arc, 0.0, MAX_ARC),
+				clampf(hit_stop, 0.0, MAX_HIT_STOP))
+
+
+@rpc("authority", "call_remote", "reliable")
+func _show_roll(peer_id: int, direction: Vector3) -> void:
 	if players.has(peer_id) and direction.is_finite():
-		_animate_attack(players[peer_id], direction, armed)
+		players[peer_id].show_roll(direction)
+
+
+## The position is sent too, because a defeated mob may already be gone here.
+@rpc("authority", "call_remote", "reliable")
+func _show_hit(serial: int, mob_name: String, position: Vector3, damage: float, on_player: bool, crit: bool, defeated: bool) -> void:
+	if _map != null and serial == _map_serial and position.is_finite() and is_finite(damage):
+		_animate_hit(_map.get_node_or_null(mob_name), position, damage, on_player, crit, defeated)
 
 
 ## Everything about the map that changes now and then. Always complete, so it also works for
@@ -856,8 +1173,11 @@ func _show_map_state(serial: int, removed: Array, drops: Dictionary, night: bool
 		return
 	for path: Variant in removed:
 		var node := _map.get_node_or_null(str(path))
-		if node is Area3D and _map.is_ancestor_of(node):
+		if node is Area3D and not node is HarvestNode and _map.is_ancestor_of(node):
 			node.queue_free()
+	for node: Node in get_tree().get_nodes_in_group("harvest_nodes"):
+		if _map.is_ancestor_of(node):
+			node.set_gone(String(_map.get_path_to(node)) in removed)
 	for drop: Node in get_tree().get_nodes_in_group("drops"):
 		if not drops.has(String(drop.name)):
 			drop.queue_free()
@@ -880,11 +1200,13 @@ func _show_snapshot(serial: int, player_states: Dictionary, mob_states: Dictiona
 			_remove_avatar(peer_id)
 	for peer_id: Variant in player_states:
 		var player: Variant = player_states[peer_id]
-		if peer_id is int and _is_pose(player, 3):
+		if peer_id is int and _is_pose(player, 6):
 			if not players.has(peer_id):
 				_add_avatar(_map, peer_id, player[0])
 			_targets[players[peer_id]] = player
 			players[peer_id].set_down(player[2] == true)
+			if is_local_player(players[peer_id]) and player.slice(3).all(_is_number):
+				SaveManager.show_vitals(player[3], player[4], player[5])
 
 	for mob: Node in get_tree().get_nodes_in_group("mobs"):
 		if not mob_states.has(String(mob.name)):
@@ -893,7 +1215,7 @@ func _show_snapshot(serial: int, player_states: Dictionary, mob_states: Dictiona
 			mob.queue_free()
 	for mob_name: Variant in mob_states:
 		var mob_state: Variant = mob_states[mob_name]
-		if _is_pose(mob_state, 4) and Mobs.ALL.has(mob_state[2]):
+		if _is_pose(mob_state, 5) and Mobs.ALL.has(mob_state[2]) and _is_number(mob_state[4]):
 			var mob := _map.get_node_or_null(str(mob_name))
 			if mob == null:
 				mob = Combat.make_mob(str(mob_name), mob_state[2], mob_state[0])
@@ -901,6 +1223,11 @@ func _show_snapshot(serial: int, player_states: Dictionary, mob_states: Dictiona
 			if mob.is_in_group("mobs"):
 				_targets[mob] = mob_state
 				mob.show_windup(mob_state[3] == true)
+				mob.hp = mob_state[4]
+
+
+func _is_number(value: Variant) -> bool:
+	return value is float and is_finite(value)
 
 
 func _is_pose(value: Variant, size: int) -> bool:
@@ -924,6 +1251,8 @@ func _host_tick(delta: float) -> void:
 			_kick(peer_id, "never said hello")
 		else:
 			_admit(peer_id)
+			if Time.get_ticks_msec() - peer.direction_ms <= INPUT_TIMEOUT_MS:
+				_attack(peer_id, peer.aim, peer.action)
 	_snapshot_timer += delta
 	var snapshot_due := _snapshot_timer >= SNAPSHOT_SECONDS
 	if snapshot_due:

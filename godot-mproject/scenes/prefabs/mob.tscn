@@ -5,6 +5,14 @@
 [sub_resource type="SphereShape3D" id="Shape_mob"]
 radius = 0.4
 
+[sub_resource type="Gradient" id="Gradient_white"]
+colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1)
+
+[sub_resource type="GradientTexture2D" id="Texture_bar"]
+gradient = SubResource("Gradient_white")
+width = 80
+height = 10
+
 [node name="Mob" type="CharacterBody3D" groups=["mobs"]]
 script = ExtResource("1_script")
 
@@ -13,3 +21,23 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.4, 0)
 shape = SubResource("Shape_mob")
 
 [node name="Body" type="MeshInstance3D" parent="."]
+
+[node name="HealthBar" type="Node3D" parent="."]
+visible = false
+
+[node name="Back" type="Sprite3D" parent="HealthBar"]
+modulate = Color(0.1, 0.1, 0.12, 1)
+billboard = 1
+no_depth_test = true
+texture = SubResource("Texture_bar")
+
+[node name="Fill" type="Sprite3D" parent="HealthBar"]
+modulate = Color(0.85, 0.25, 0.2, 1)
+centered = false
+offset = Vector2(-38, -3)
+billboard = 1
+no_depth_test = true
+render_priority = 1
+texture = SubResource("Texture_bar")
+region_enabled = true
+region_rect = Rect2(2, 2, 76, 6)

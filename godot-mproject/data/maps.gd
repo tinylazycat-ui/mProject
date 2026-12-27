@@ -2,7 +2,7 @@ extends RefCounted
 ## Per-map metadata.
 ## danger_level 1 is safe: passive floor pickups only, no enemies or harvest nodes.
 ## The reset fields are placeholders. Nothing reads them yet; for now a map's pickups and
-## nodes simply come back whenever the map is loaded.
+## nodes simply come back whenever the map is loaded. Harvest nodes also regrow while it stays loaded.
 
 ## Used for any field a map doesn't set, and for maps with no entry.
 const DEFAULTS := {

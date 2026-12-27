@@ -1,19 +1,15 @@
-extends PanelContainer
-## Read-only inventory overlay. It shows what SaveManager holds and never changes it.
+extends "res://scripts/row_panel.gd"
+## Pockets, equipped gear, and what is in the Home stash.
 
-const Materials := preload("res://data/materials.gd")
-const Gear := preload("res://data/gear.gd")
+const CHOOSE_SPOT := -1 # Not a request yet: only shows the ghost.
 
 ## Each map has its own HUD, so this carries over whether the panel was open.
 static var _open := false
 
-@onready var _list: Label = $Margin/List
-
 
 func _ready() -> void:
+	super()
 	visible = _open
-	SaveManager.inventory_changed.connect(_refresh)
-	_refresh()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -22,23 +18,55 @@ func _unhandled_input(event: InputEvent) -> void:
 		visible = _open
 
 
-func _refresh() -> void:
+func _build() -> void:
+	_add_text("Inventory (Tab)")
+	_add_text("\nEquipped")
+	var equipped: Dictionary = SaveManager.player.equipped
+	for slot: String in Gear.SLOTS:
+		var id: String = equipped.get(slot, "")
+		var label := " %s: " % slot.capitalize()
+		if not id.is_empty():
+			_add_row(label + SaveManager.item_name(id), _stats_text(id) + "\n\nClick to put away", Net.ItemAction.UNEQUIP, id)
+		elif slot == "weapon":
+			_add_text(label + Gear.UNARMED.name, Gear.stats_text(Gear.UNARMED))
+		else:
+			_add_text(label + "-")
+
 	var sections := { "Materials": [], "Food": [], "Gear": [], "Furniture": [] }
-	for id: String in SaveManager.player.equipped.values():
-		sections["Gear"].append("%s (equipped)" % SaveManager.item_name(id))
 	for stack: Dictionary in SaveManager.player.inventory:
 		var section := "Furniture"
 		if Gear.ALL.has(stack.id):
 			section = "Gear"
 		elif Materials.ALL.has(stack.id):
-			section = "Food" if Materials.ALL[stack.id].type == "food" else "Materials"
-		sections[section].append("%s x%d" % [SaveManager.item_name(stack.id), stack.count])
-
-	var lines := ["Inventory (Tab)"]
+			section = "Food" if SaveManager.is_food(stack.id) else "Materials"
+		sections[section].append(stack)
 	for section: String in sections:
 		if not sections[section].is_empty():
-			lines.append("")
-			lines.append(section)
-			for entry: String in sections[section]:
-				lines.append(" " + entry)
-	_list.text = "\n".join(lines)
+			_add_text("\n" + section)
+			for stack: Dictionary in sections[section]:
+				_add_stack(section, stack)
+
+	_add_text("\nHome stash")
+	for stack: Dictionary in SaveManager.world.stash:
+		_add_text(_stack_text(stack), "Use the stash at Home to take it out")
+	if SaveManager.world.stash.is_empty():
+		_add_text(" (empty)")
+
+
+func _on_row_pressed(action: int, id: String) -> void:
+	if action == CHOOSE_SPOT:
+		get_tree().call_group("placement", "begin", id)
+	else:
+		super(action, id)
+
+
+func _add_stack(section: String, stack: Dictionary) -> void:
+	match section:
+		"Food":
+			_add_row(_stack_text(stack), _stats_text(stack.id) + "\n\nClick to eat one", Net.ItemAction.EAT, stack.id)
+		"Gear":
+			_add_row(_stack_text(stack), _stats_text(stack.id) + "\n\nClick to equip", Net.ItemAction.EQUIP, stack.id)
+		"Furniture":
+			_add_row(_stack_text(stack), "Click to choose a spot for it, at Home", CHOOSE_SPOT, stack.id)
+		_:
+			_add_text(_stack_text(stack))

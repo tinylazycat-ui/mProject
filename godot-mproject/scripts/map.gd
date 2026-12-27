@@ -6,6 +6,8 @@ extends Node3D
 
 const Maps := preload("res://data/maps.gd")
 const Materials := preload("res://data/materials.gd")
+const FurniturePiece := preload("res://scripts/furniture.gd")
+const FURNITURE_SCENE := preload("res://scenes/prefabs/furniture.tscn")
 const NIGHT_STEP := 3
 const FADE_SECONDS := 1.5
 ## Sun, ambient light, and sky brightness.
@@ -46,7 +48,36 @@ func _ready() -> void:
 	var map := Maps.get_map(map_id)
 	if map.night:
 		_start_night(map)
+	SaveManager.furniture_changed.connect(_sync_furniture)
+	_sync_furniture()
 	Net.map_ready(self)
+
+
+## Makes this map match the world save. Guests have a copy of that, so this is the same for them.
+func _sync_furniture() -> void:
+	var wanted := {}
+	for piece: Dictionary in SaveManager.world.furniture:
+		if piece.map == map_id:
+			wanted["Furniture%d" % piece.uid] = piece
+	for node in get_children():
+		if node is FurniturePiece and not wanted.has(String(node.name)):
+			remove_child(node) # At once, so its name is free again.
+			node.queue_free()
+	for piece_name: String in wanted:
+		var piece: Dictionary = wanted[piece_name]
+		var node := get_node_or_null(piece_name)
+		var is_new := node == null
+		if is_new:
+			node = FURNITURE_SCENE.instantiate()
+			node.name = piece_name
+			node.uid = piece.uid
+			node.item = piece.id
+		node.position = Vector3(piece.pos[0], piece.pos[1], piece.pos[2]) # Also when it was moved.
+		node.rotation.y = piece.yaw
+		if is_new:
+			add_child(node)
+		else:
+			node.reset_physics_interpolation()
 
 
 ## Server only: Net calls this for every player who arrives.
@@ -121,7 +152,7 @@ func _notify_here(text: String) -> void:
 
 func _eat(peer_id: int) -> bool:
 	for id: String in Materials.ALL:
-		if Materials.ALL[id].type == "food" and SaveManager.remove_item(id, 1, peer_id):
+		if SaveManager.eat_item(id, peer_id):
 			SaveManager.notify("You ate %s and made it to morning." % Materials.ALL[id].name, peer_id)
 			return true
 	return false
